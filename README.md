@@ -24,7 +24,7 @@ This repository is a self-contained build bundle for the port: the kernel overla
 | Touch | Novatek NT36525B on SPI3 with HELITAI panel firmware embedded in the kernel; delivered as HID digitizer events |
 | Buttons | MT6357 top-status power/home keys and keypad-matrix volume keys |
 | Kernel log | Persistent 10 MiB `xnulog` partition on eMMC; survives reboot and is read from recovery |
-| Device identity | iPhone X (`iPhone10,3`) userland |
+| Device identity | iPhone X iOS 16.5 userland; the phone currently reports itself as an iPod |
 
 ## What does not work (yet)
 
@@ -32,6 +32,7 @@ This repository is a self-contained build bundle for the port: the kernel overla
 - **No Wi-Fi, Bluetooth, cellular/modem, audio, camera, sensors or SEP.** Those parts are not in this port; daemons for them may start and fail.
 - **Read-only root:** the APFS image on `userdata` is read-only. The only eMMC writes the kernel makes are the kernel log in `xnulog`.
 - **Few apps:** the image has only what is on the system volume. There is no App Store and no Apple ID.
+- **Device identity:** the phone currently identifies itself as an iPod instead of an iPhone X (`iPhone10,3`). The iPhone X system image still boots and runs.
 - **Slow first boot:** about 24 minutes on the Apple logo.
 - **Security is off:** permissive code signing (AMFI) and sandbox policies, a stub AppleKeyStore, and no data protection. Do not put anything personal on it.
 
