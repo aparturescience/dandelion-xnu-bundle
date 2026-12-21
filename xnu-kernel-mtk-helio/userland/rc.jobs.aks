@@ -1,0 +1,10 @@
+# The key store watched (boot-arg aks_log=1, iokit/Kernel/MiniAppleKeyStore.cpp): keybagd among the jobs (MORE_JOBS),
+# and the keychain written and read, so that every call to AppleKeyStore of the boot and of a keychain round trip is said.
+sleep 60
+/hakios/bin/tolog /hakios/bin/psgrep keybagd
+/hakios/bin/tolog /hakios/bin/keychain_test
+/hakios/bin/tolog /hakios/bin/keychain_test keep
+/hakios/bin/tolog /hakios/bin/keychain_test read
+sleep 120
+/hakios/bin/tolog /hakios/bin/psgrep keybagd
+/hakios/bin/tolog /hakios/bin/keychain_test read

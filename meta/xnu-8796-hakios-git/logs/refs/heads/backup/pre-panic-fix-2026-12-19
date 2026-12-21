@@ -1,0 +1,6 @@
+0000000000000000000000000000000000000000 97d534ef3d1850e3f11b7fd4ef6b91df7cbb48c6 aperturescience <aperturescience@DESKTOP-S67S9T0.localdomain> 1797673036 +0100	branch: Created from HEAD
+97d534ef3d1850e3f11b7fd4ef6b91df7cbb48c6 d2060b1c0d4f5319a7f85b2e2371fd1ea0d755ea XNU Bring-up <local@bringup> 1797673038 +0100	commit: Snapshot MT6765/dandelion bring-up state before panic print fix
+d2060b1c0d4f5319a7f85b2e2371fd1ea0d755ea 78a1c205fa5154dc37e9f9fa80caaa9abd06891e XNU Bring-up <local@bringup> 1797704128 +0100	commit: MT6765: 16K software pages, embedded md1, framebuffer TTBR1 handoff
+78a1c205fa5154dc37e9f9fa80caaa9abd06891e 80e42e920b4acbabba5045c0b32fba9c72fec7ce XNU Bring-up <local@bringup> 1797705508 +0100	commit: arm: batch framebuffer console flushes per line and scroll block
+80e42e920b4acbabba5045c0b32fba9c72fec7ce 4a1b40f010cdc62d8ec2c5e4bc0d09c2889302d9 XNU Bring-up <local@bringup> 1797706589 +0100	commit: gic: use MT6765 redistributor base 0x0C100000 when ADT has no GIC node
+4a1b40f010cdc62d8ec2c5e4bc0d09c2889302d9 d55281afeae95dc4a7a89de2bc52d9176948537e XNU Bring-up <local@bringup> 1797762322 +0100	commit: Milestone: Redmi 9A (dandelion) iOS 16.5 boots to home screen

@@ -1,0 +1,1 @@
+../../../../../../../../../../theos/sdks/iPhoneOS16.5.sdk/Developer/Library/Frameworks/StoreKitTest.framework/Headers/SKAdTestSession.h

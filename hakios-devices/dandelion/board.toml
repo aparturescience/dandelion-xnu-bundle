@@ -1,0 +1,6 @@
+# Xiaomi Redmi 9A (M2006C3LC, dandelion), Helio G25 / MT6762G.
+# UniXNU UEFI path: kernel-side eMMC root support is enabled for read-only APFS bring-up.
+name = "dandelion"
+description = "Xiaomi Redmi 9A (M2006C3LC)"
+soc = "mt6765"
+features = ["emmc-msdc", "touch-nt36525b", "keys-mt6357"]

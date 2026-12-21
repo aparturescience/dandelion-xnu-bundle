@@ -1,0 +1,1 @@
+../../../../../../../../../../theos/sdks/iPhoneOS16.5.sdk/System/Library/Frameworks/_CoreLocationUI_SwiftUI.framework/Headers/_CoreLocationUI_SwiftUI.h

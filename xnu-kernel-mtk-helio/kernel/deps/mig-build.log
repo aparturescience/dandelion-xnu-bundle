@@ -1,0 +1,106 @@
+configure.ac:4: installing 'autotools/compile'
+configure.ac:12: installing 'autotools/config.guess'
+configure.ac:12: installing 'autotools/config.sub'
+configure.ac:3: installing 'autotools/install-sh'
+configure.ac:3: installing 'autotools/missing'
+migcom.tproj/Makefile.am: installing 'autotools/depcomp'
+configure.ac: installing 'autotools/ylwrap'
+checking for a BSD-compatible install... /home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin/install -c
+checking whether sleep supports fractional seconds... yes
+checking filesystem timestamp resolution... 0.01
+checking whether build environment is sane... yes
+checking for a race-free mkdir -p... /usr/bin/mkdir -p
+checking for gawk... gawk
+checking whether make sets $(MAKE)... yes
+checking whether make supports nested variables... yes
+checking xargs -n works... yes
+checking whether UID '1000' is supported by ustar format... yes
+checking whether GID '1000' is supported by ustar format... yes
+checking how to create a ustar tar archive... gnutar
+checking for gcc... gcc
+checking whether the C compiler works... yes
+checking for C compiler default output file name... a.out
+checking for suffix of executables... 
+checking whether we are cross compiling... no
+checking for suffix of object files... o
+checking whether the compiler supports GNU C... yes
+checking whether gcc accepts -g... yes
+checking for gcc option to enable C11 features... none needed
+checking whether gcc understands -c and -o together... yes
+checking whether make supports the include directive... yes (GNU style)
+checking dependency style of gcc... gcc3
+checking for flex... flex
+checking for lex output file root... lex.yy
+checking for lex library... none needed
+checking whether yytext is a pointer... yes
+checking for bison... bison -y
+checking build system type... x86_64-pc-linux-gnu
+checking host system type... x86_64-pc-linux-gnu
+checking that generated files are newer than configure... done
+configure: creating ./config.status
+config.status: creating Makefile
+config.status: creating migcom.tproj/Makefile
+config.status: executing depfiles commands
+Making all in migcom.tproj
+make[1]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+/bin/bash ../autotools/ylwrap parser.y y.tab.c parser.c y.tab.h `echo parser.c | sed -e s/cc$/hh/ -e s/cpp$/hpp/ -e s/cxx$/hxx/ -e s/c++$/h++/ -e s/c$/h/` y.output parser.output -- bison -y -d 
+updating parser.h
+make  all-am
+make[2]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT error.o -MD -MP -MF .deps/error.Tpo -c -o error.o error.c
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT global.o -MD -MP -MF .deps/global.Tpo -c -o global.o global.c
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT header.o -MD -MP -MF .deps/header.Tpo -c -o header.o header.c
+/bin/bash ../autotools/ylwrap lexxer.l lex.yy.c lexxer.c -- flex  
+mv -f .deps/global.Tpo .deps/global.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT mig.o -MD -MP -MF .deps/mig.Tpo -c -o mig.o mig.c
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT parser.o -MD -MP -MF .deps/parser.Tpo -c -o parser.o parser.c
+mv -f .deps/error.Tpo .deps/error.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT routine.o -MD -MP -MF .deps/routine.Tpo -c -o routine.o routine.c
+mv -f .deps/mig.Tpo .deps/mig.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT server.o -MD -MP -MF .deps/server.Tpo -c -o server.o server.c
+mv -f .deps/header.Tpo .deps/header.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT statement.o -MD -MP -MF .deps/statement.Tpo -c -o statement.o statement.c
+mv -f .deps/statement.Tpo .deps/statement.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT string.o -MD -MP -MF .deps/string.Tpo -c -o string.o string.c
+mv -f .deps/parser.Tpo .deps/parser.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT type.o -MD -MP -MF .deps/type.Tpo -c -o type.o type.c
+mv -f .deps/string.Tpo .deps/string.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT user.o -MD -MP -MF .deps/user.Tpo -c -o user.o user.c
+mv -f .deps/type.Tpo .deps/type.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT utils.o -MD -MP -MF .deps/utils.Tpo -c -o utils.o utils.c
+mv -f .deps/routine.Tpo .deps/routine.Po
+gcc -DPACKAGE_NAME=\"bootstrap_cmds\" -DPACKAGE_TARNAME=\"bootstrap_cmds\" -DPACKAGE_VERSION=\"138\" -DPACKAGE_STRING=\"bootstrap_cmds\ 138\" -DPACKAGE_BUGREPORT=\"\" -DPACKAGE_URL=\"\" -DPACKAGE=\"bootstrap_cmds\" -DVERSION=\"138\" -DYYTEXT_POINTER=1 -I.  -DMIG_VERSION=\"bootstrap_cmds-138\" -I../compat/non_apple   -g -O2 -MT lexxer.o -MD -MP -MF .deps/lexxer.Tpo -c -o lexxer.o lexxer.c
+mv -f .deps/utils.Tpo .deps/utils.Po
+mv -f .deps/server.Tpo .deps/server.Po
+mv -f .deps/lexxer.Tpo .deps/lexxer.Po
+mv -f .deps/user.Tpo .deps/user.Po
+gcc  -g -O2   -o migcom error.o global.o header.o lexxer.o mig.o parser.o routine.o server.o statement.o string.o type.o user.o utils.o  
+make[2]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make[1]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make[1]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds'
+make[1]: Nothing to be done for 'all-am'.
+make[1]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds'
+Making install in migcom.tproj
+make[1]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make  install-am
+make[2]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make[3]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+ /usr/bin/mkdir -p '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin'
+  /home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin/install -c migcom '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin'
+ /usr/bin/mkdir -p '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin'
+ /home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin/install -c mig.sh '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin'
+make  install-exec-hook
+make[4]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+mv /home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin/mig.sh /home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin/mig
+make[4]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+ /usr/bin/mkdir -p '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/share/man/man1'
+ /home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/bin/install -c -m 644 mig.1 migcom.1 '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/host/share/man/man1'
+make[3]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make[2]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make[1]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds/migcom.tproj'
+make[1]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds'
+make[2]: Entering directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds'
+make[2]: Nothing to be done for 'install-exec-am'.
+make[2]: Nothing to be done for 'install-data-am'.
+make[2]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds'
+make[1]: Leaving directory '/home/aperturescience/xnu-kernel-mtk-helio/kernel/deps/mm_bootstrap_cmds'

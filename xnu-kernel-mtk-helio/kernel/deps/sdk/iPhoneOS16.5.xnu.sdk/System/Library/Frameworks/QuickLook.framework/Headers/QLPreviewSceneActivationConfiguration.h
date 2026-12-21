@@ -1,0 +1,1 @@
+../../../../../../../../../../theos/sdks/iPhoneOS16.5.sdk/System/Library/Frameworks/QuickLook.framework/Headers/QLPreviewSceneActivationConfiguration.h

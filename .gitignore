@@ -1,0 +1,13 @@
+# Restored from meta/xnu-8796-hakios-git by bootstrap.sh. Not tracked twice.
+/xnu-8796-hakios/
+
+# Local build output.
+/out/
+/xnu-kernel-mtk-helio/build/
+__pycache__/
+*.pyc
+
+# Local only, too big for git (the originals stay on this machine).
+/xnu-kernel-mtk-helio/system/
+/xnu-kernel-mtk-helio/backup/
+/xnu-kernel-mtk-helio/userland/system.apfs

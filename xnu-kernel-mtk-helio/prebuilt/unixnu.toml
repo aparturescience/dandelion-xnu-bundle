@@ -1,0 +1,17 @@
+version = 1
+[boot]
+timeout = -1
+default = "xnu"
+[kits]
+autoload = false
+[[entry]]
+id = "xnu"
+title = "XNU 8796 (Redmi 9A)"
+type = "xnu"
+path = "Payloads/kernel.macho"
+args = "-v debug=8 vm_compressor=2 xnu_fb_keep_ttbr0 xnu_panic_hold=1 cpus=8 launchdsuffix=release rd=md0 serial=3 xnu_standalone_no_trust_cache=1 emmc_root=1 emmc_partition=userdata hakios_board=dandelion xnu_allow_unverified_root=1 xnu_fb_console=1 fbscale=2 fb_filter=0 fb_threads=4 mtk_cpufreq=2 fb_zero=1"
+[[entry]]
+id = "reset"
+title = "Restart"
+type = "action"
+action = "reset"

@@ -1,0 +1,35 @@
+# MediaTek MT6765 family used by the Redmi 9A Helio G25 (MT6762G).
+# Addresses are taken from UniXNU-dandelion/dts/dandelion.dts; peripherals not
+# required for the initial board table are intentionally omitted.
+name = "mt6765"
+description = "MediaTek Helio G25 (MT6762G / MT6765)"
+
+[platform]
+io_base = 0x0c000000
+io_size = 0x14000000
+gic_dist = 0x0c000000
+gic_redist = 0x0c100000
+uart0 = 0x11002000
+cores = 8
+core_shift = 8
+big_cores = []
+psci = "smc"
+
+[blocks]
+topckgen = 0x10000000
+infracfg_ao = 0x10001000
+gpio = 0x10005000
+spm = 0x10006000
+toprgu = 0x10007000
+apmixed = 0x1000c000
+pwrap = 0x1000d000
+keypad = 0x10010000
+spi3 = 0x11013000
+msdc0 = 0x11230000
+msdc1 = 0x11240000
+mfgcfg = 0x13ffe000  # mfg_cfg@13ffe000, 0x1000
+rgx = 0x13000000     # mfg_doma@13000000, 0x80000
+mmsys = 0x14000000
+disp_mutex0 = 0x14001000
+smi_common = 0x14002000
+disp_ovl0 = 0x1400b000

@@ -1,0 +1,9 @@
+# kernel/lib.sh (TREE_EXCLUDES): what the build makes in this tree
+/BUILD/
+/bsd/dev/hakios_board_table.h
+/bsd/dev/*_mtkcam_jn1.h
+/bsd/dev/*_mtkcam_rx.h
+/bsd/dev/*_camera_jn1.h
+/bsd/dev/*_camera_rx.h
+*.orig
+*.rej

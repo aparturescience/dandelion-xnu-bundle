@@ -1,0 +1,1 @@
+../../../../../../../../../../../../../theos/sdks/iPhoneOS16.5.sdk/System/Cryptexes/OS/System/Library/Frameworks/AuthenticationServices.framework/Headers/ASAuthorizationWebBrowserPublicKeyCredentialManager.h

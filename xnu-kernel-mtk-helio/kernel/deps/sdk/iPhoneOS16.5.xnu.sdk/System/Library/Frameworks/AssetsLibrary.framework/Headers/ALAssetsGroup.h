@@ -1,0 +1,1 @@
+../../../../../../../../../../theos/sdks/iPhoneOS16.5.sdk/System/Library/Frameworks/AssetsLibrary.framework/Headers/ALAssetsGroup.h
