@@ -65,6 +65,9 @@ extern unsigned long gVirtBase, gPhysBase;
 /* The firmware is called with HVC, not SMC. (start.s reads this too, at its physical address.) */
 uint32_t psci_smp_hvc;
 
+/* The boot processor's MIDR_EL1, which reset_vector gives to an EL2 core's VPIDR_EL2. */
+uint32_t psci_smp_midr;
+
 /*
  * Left by a core that took an exception between its first instruction and the kernel's vectors
  * (Lsecondary_early_exception in start.s). That core writes it with its cache off; it has a
@@ -125,6 +128,7 @@ psci_smp_init(void)
 	    size >= 3 && strncmp((const char *)prop, "hvc", 3) == 0) {
 		psci_smp_hvc = 1;
 	}
+	__asm__ volatile ("mrs %0, MIDR_EL1" : "=r" (psci_smp_midr));
 	kprintf("psci: SMP initialized via %s (CPU_ON = 0x%x)\n",
 	    psci_smp_hvc ? "HVC" : "SMC", PSCI_CPU_ON);
 }
