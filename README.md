@@ -189,7 +189,7 @@ adb exec-out 'dd if=/dev/block/by-name/xnulog bs=4096 2>/dev/null' > xnulog.bin
 python3 xnu-kernel-mtk-helio/tools/xnulog.py xnulog.bin xnulog.txt
 ```
 
-`xnulog.py` picks the newest valid `XLOG0001` header, unwraps the byte ring and writes the text. Boots are separated by `===== XNU boot: eMMC log =====`. The format and the manual recovery commands are in [`xnu-kernel-mtk-helio/docs/emmc-log.md`](xnu-kernel-mtk-helio/docs/emmc-log.md). Boot-args: `emmc_log=0` turns the log off; `emmc_log_partition=<name>` changes the partition name.
+`xnulog.py` picks the newest valid `XLOG0001` header, unwraps the byte ring and writes the text. Boots are separated by `===== XNU boot: eMMC log =====`. The format and the manual recovery commands are in [`xnu-kernel-mtk-helio/docs/emmc-log.md`](xnu-kernel-mtk-helio/docs/emmc-log.md). Boot-args: `emmc_log=0` turns the log off; `emmc_log_partition=<name>` changes the partition name; `emmc_log_clear=1` makes the log start fresh at sector 0 so only the current boot is shown.
 
 ## Repository layout
 

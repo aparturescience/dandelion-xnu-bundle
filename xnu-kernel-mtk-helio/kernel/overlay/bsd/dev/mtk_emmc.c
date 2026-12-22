@@ -457,6 +457,7 @@ find_partition(void)
  *
  * boot-arg emmc_log=0 turns the log off (it is on when the log partition exists).
  * boot-arg emmc_log_partition=<GPT name> names the log partition (default xnulog).
+ * boot-arg emmc_log_clear=1 starts this boot at the beginning of the ring, hiding earlier boots.
  */
 #define EMMC_LOG_HEADER_SECTORS 2
 #define EMMC_LOG_MAGIC          "XLOG0001"
@@ -680,7 +681,7 @@ emmc_log_init(void)
 	static const char marker[] = "\n\n===== XNU boot: eMMC log =====\n";
 	uint8_t hdr[512] __attribute__((aligned(64)));
 	uint8_t best[512] __attribute__((aligned(64)));
-	uint32_t enabled = 1, best_seq = 0;
+	uint32_t enabled = 1, best_seq = 0, clear = 0;
 	char name[36];
 	uint64_t lba = 0, blocks = 0;
 	bool have = false;
@@ -726,14 +727,18 @@ emmc_log_init(void)
 		emmc_log_sector = log_get32(best + 24);
 		emmc_log_total_blocks = log_get64(best + 32);
 	}
+	if (PE_parse_boot_argn("emmc_log_clear", &clear, sizeof(clear)) && clear != 0) {
+		emmc_log_sector = 0;
+		emmc_log_total_blocks = 0;
+	}
 	emmc_log_ready = true;
 	emmc_log_dirty = true;
 	(void)log_stage_locked(marker, sizeof(marker) - 1);
 	lck_mtx_lock(&emmc_lock);
 	(void)log_flush_locked(false, 64);
 	lck_mtx_unlock(&emmc_lock);
-	printf("emmc: log on %s (%llu MB) at block %llu; tools/xnulog.py reads it\n", name,
-	    (blocks * 512) >> 20, lba);
+	printf("emmc: log on %s (%llu MB) at block %llu%s; tools/xnulog.py reads it\n", name,
+	    (blocks * 512) >> 20, lba, clear ? " (cleared for this boot)" : "");
 }
 
 void

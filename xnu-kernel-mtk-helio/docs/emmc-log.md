@@ -10,7 +10,8 @@ phone's eMMC, so the log survives a reboot and can be read from recovery or Andr
 - Sectors 0 and 1: two alternating headers (magic `XLOG0001`, version 1, sequence number,
   data start, data sector count, write sector, total written sectors, CRC32 over bytes 0..47).
   Each flush writes the next sequence number to the other slot, so one valid header always remains.
-- Sectors 2 to the end: a byte ring. The kernel resumes at the newest valid header after a reboot.
+- Sectors 2 to the end: a byte ring. The kernel resumes at the newest valid header after a reboot,
+  unless boot arg `emmc_log_clear=1` is set: then it starts at sector 0 and only this boot is shown.
 - A 1-second timer flushes up to 128 blocks (64 KiB) per tick. Panic (`mtk_emmc_log_panic`) and the
   loader return (`loader_return.c`) flush everything and pad the last block.
 
@@ -53,4 +54,4 @@ tool, check the printed ranges and the `.new` files, then write only those GPT s
 large free aligned gap, use `--free` instead of `--shrink`. Check with `sgdisk -v` or
 `gdisk -l` on the full disk image if available.
 
-Boot args: `emmc_log=1` (default), `emmc_log=0`, `emmc_log_partition=xnulog`.
+Boot args: `emmc_log=1` (default), `emmc_log=0`, `emmc_log_partition=xnulog`, `emmc_log_clear=1`.

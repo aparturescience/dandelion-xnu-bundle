@@ -35,6 +35,7 @@
 #include <IOKit/IOKitLib.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -45,6 +46,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1899,3 +1901,70 @@ hakios_springboard_init(void)
 		unlock();
 	});
 }
+
+
+/*
+ * Diagnostic build: say how this process leaves it (status and call stack), so a clean
+ * exit(1) from SpringBoard shows the code that asked for it. Before this, the eMMC log only
+ * had launchd's "exited due to exit(1)".
+ */
+static volatile int sb_exit_said;
+
+static void
+sb_exit_trace(int status, const char *how)
+{
+	void *frames[24];
+	int count, i, used = 0;
+	char text[1100];
+
+	if (__sync_lock_test_and_set(&sb_exit_said, 1)) {
+		return;
+	}
+	count = backtrace(frames, (int)(sizeof(frames) / sizeof(frames[0])));
+	for (i = 0; i < count && used < (int)sizeof(text) - 80; i++) {
+		Dl_info info;
+
+		if (dladdr(frames[i], &info) != 0 && info.dli_fname != NULL && info.dli_fbase != NULL) {
+			const char *base = strrchr(info.dli_fname, '/');
+
+			used += snprintf(text + used, sizeof(text) - (size_t)used, " %s+%#lx",
+			    base != NULL ? base + 1 : info.dli_fname,
+			    (unsigned long)((uintptr_t)frames[i] - (uintptr_t)info.dli_fbase));
+		} else {
+			used += snprintf(text + used, sizeof(text) - (size_t)used, " %p", frames[i]);
+		}
+	}
+	if (used > (int)sizeof(text) - 1) {
+		used = (int)sizeof(text) - 1;
+	}
+	text[used] = '\0';
+	say("hakios: %s[%d] %s(%d), frames (image+offset):%s\n", getprogname(), getpid(), how, status, text);
+}
+
+static void sb_exit_traced(int status) __attribute__((used, noinline));
+static void
+sb_exit_traced(int status)
+{
+	sb_exit_trace(status, "exit");
+	syscall(SYS_exit, status);
+	__builtin_unreachable();
+}
+
+static void sb_under_exit_traced(int status) __attribute__((used, noinline));
+static void
+sb_under_exit_traced(int status)
+{
+	sb_exit_trace(status, "_exit");
+	syscall(SYS_exit, status);
+	__builtin_unreachable();
+}
+
+struct sb_interpose {
+	const void *replacement;
+	const void *replacee;
+};
+
+__attribute__((used, section("__DATA,__interpose"))) static const struct sb_interpose sb_exit_interpose[] = {
+	{ (const void *)sb_exit_traced, (const void *)exit },
+	{ (const void *)sb_under_exit_traced, (const void *)_exit },
+};
