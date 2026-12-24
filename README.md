@@ -16,7 +16,7 @@ This repository is a self-contained build bundle for the port: the kernel overla
 | --- | --- |
 | Boot | Stock Redmi 9A bootloader/LK → `boot` partition (`boot-uefi.img`: Mu-Silicium UEFI + UniXNU) → XNU loaded from the FAT image in the first 64 MiB of `esp`. The kernel is never written raw to `boot` |
 | CPU | All 8 Cortex-A53 cores via PSCI (`cpus=8`), 16K pages, GICv3 interrupts, 13 MHz arch timer, MT6357 cpufreq (`mtk_cpufreq=2`) |
-| Memory | 2 GB RAM |
+| Memory | 2 GB RAM (640 MB Useable) |
 | Storage | eMMC host (MSDC0); the iOS root is a read-only APFS image (`system.apfs`) at the start of `userdata`; the small embedded `root.apfs` is `/dev/md1`, mounted on `/hakios` |
 | iOS userland | Real iPhone X iOS 16.5 (20F66) root filesystem, OS/App cryptexes and dyld shared cache; launchd and the system daemons run |
 | Display | Software framebuffer with zero-copy OVL0 scanout (`fb_zero=1`, `fbscale=2`, `fb_filter=0`, `fb_threads=4`) on the 720×1600 panel; CoreAnimation renders in software |
