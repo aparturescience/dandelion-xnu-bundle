@@ -12,7 +12,6 @@ This directory contains the reproducible Mesa patchset used to build hardware-ac
 
 - Per-point timeline syncobj ring (`g_tls[32]`, `HAKIOS_TL_RING=256`) matching Zink's single timeline semaphore (`screen->sem`)
 - GPU retirement fence guards (`retire_gen <= done_gen`) on `pvr_bo_pool` (`512` slots / `112 MiB`) and `pvr_rt_dataset` pool (`256` slots)
-- Pools all non-`PM_FW_PROTECT` BOs including `GPU_UNCACHED` (used 4× per HWRT)
 - Fence-aware `kPvrVmUnmap` (`hakios_vm_unmap_ex`) and 128-entry deferred VMA unmap ring in `pvr_unbind_memory()` (zero-wait, GPU-fence safe) (`vkDestroyBuffer`/`vkDestroyImage`)
 - Zink `threaded_context` and `threaded_submit` disabled on `__APPLE__` to cut per-frame lock/flush overhead
 

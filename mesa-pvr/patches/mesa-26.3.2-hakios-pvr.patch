@@ -572,7 +572,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_bo.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.c
 --- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_bo.c	2026-12-09 18:19:27.000000000 +0400
-+++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.c	2026-12-26 11:57:57.394420123 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.c	2026-12-26 12:09:50.285655265 +0400
 @@ -28,6 +28,11 @@
  #include <limits.h>
  #include <stddef.h>
@@ -661,9 +661,9 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +   uint64_t req_size = ALIGN_POT(ALIGN_POT(size, alignment),
 +                                 device->ws->page_size);
 +
-+   if (!(flags & PVR_BO_ALLOC_FLAG_PM_FW_PROTECT) &&
++   if ((flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED || flags == 0) &&
 +       req_size <= PVR_BO_POOL_MAX_SINGLE) {
-+      bool want_map = (flags & PVR_BO_ALLOC_FLAG_CPU_MAPPED) != 0;
++      bool want_map = (flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED);
 +      uint64_t done_gen = hakios_drm_done_gen();
 +      pthread_mutex_lock(&g_bo_pool_lock);
 +      for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
@@ -777,10 +777,10 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +   pvr_bo_store_remove(device->bo_store, pvr_bo);
 +
 +   if (pvr_bo->device == device &&
-+       !(pvr_bo->alloc_flags & PVR_BO_ALLOC_FLAG_PM_FW_PROTECT) &&
-+       pvr_bo->bo != NULL &&
-+       (((pvr_bo->alloc_flags & PVR_BO_ALLOC_FLAG_CPU_MAPPED) != 0) ==
-+        (pvr_bo->bo->map != NULL)) &&
++       ((pvr_bo->alloc_flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED &&
++         pvr_bo->bo != NULL && pvr_bo->bo->map != NULL) ||
++        (pvr_bo->alloc_flags == 0 &&
++         pvr_bo->bo != NULL && pvr_bo->bo->map == NULL)) &&
 +       !pvr_bo->bo->is_imported &&
 +       pvr_bo->vma != NULL &&
 +       pvr_bo->bo->size <= PVR_BO_POOL_MAX_SINGLE) {

@@ -13,7 +13,7 @@ This project ports Apple's open-source XNU kernel (`xnu-8796`, iOS 16 generation
 | Boot | Stock Redmi 9A LK → `u-boot/prebuilt/boot-uboot-hakios.img` → bare-metal `shim/` → `/cache/hakios/dandelion.payload` (`XNU` + `ADT` + `DTB`). **No UniXNU, no UEFI.** |
 | CPU | `cpus=4` (`4×1898 MHz` @ `1200 mV` via `mtk_cpufreq=3`; cluster 1 cores 4–7 are hardware-locked at `919 MHz` on MT6762G, so `cpus=4` gives `1.84×` faster UI pacing) |
 | Memory | **~1.66 GiB (`1632 MB`) usable RAM** (out of 2 GiB), 16K pages, `vm_compressor=2` |
-| GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` + Mesa 26.3.2 Vulkan + Zink (`mesa-pvr/`). Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=0`) with async display-fence pipelining, per-point timeline syncobj ring, GPU retirement fences on BO/RT pools, `GPU_UNCACHED` pooling, and fence-aware `kPvrVmUnmap` |
+| GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` + Mesa 26.3.2 Vulkan + Zink (`mesa-pvr/`). Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=0`) with async display-fence pipelining, per-point timeline syncobj ring, GPU retirement fences on BO/RT pools, and fence-aware `kPvrVmUnmap` |
 | Storage | eMMC host (MSDC0); read-only APFS root (`system.apfs`) on `xnusys`; embedded `root.apfs` on `/dev/md1` mounted at `/hakios`; persistent `/private/var` via `var_store=1` |
 | Touch | Novatek NT36525B on SPI3 (HELITAI and BOE Dijing panel firmware support: `nt36525b_hlt.h`, `nt36525b_djn.h`) |
 | Buttons | MT6357 power/home keys and keypad-matrix volume keys |
