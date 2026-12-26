@@ -881,27 +881,106 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_device.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_device.c
 --- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_device.c	2026-12-17 21:43:03.400676397 +0400
-+++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_device.c	2026-12-26 11:57:57.368419902 +0400
-@@ -592,9 +592,19 @@
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_device.c	2026-12-26 12:05:24.514940636 +0400
+@@ -592,11 +592,98 @@
     return result;
  }
  
 +#ifdef __APPLE__
++#include <pthread.h>
++extern uint64_t hakios_drm_cur_gen(void);
++extern uint64_t hakios_drm_done_gen(void);
 +extern void hakios_drm_set_unmap_gen(uint64_t gen);
 +extern void hakios_drm_clear_unmap_gen(void);
-+#else
-+static inline void hakios_drm_set_unmap_gen(uint64_t gen) { (void)gen; }
-+static inline void hakios_drm_clear_unmap_gen(void) {}
-+#endif
 +
++#define PVR_DEF_VMA_MAX 128u
++struct pvr_def_vma_ent {
++   struct pvr_device *device;
++   struct pvr_winsys_vma *vma;
++   uint64_t retire_gen;
++};
++static pthread_mutex_t g_def_vma_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct pvr_def_vma_ent g_def_vma[PVR_DEF_VMA_MAX];
++static uint32_t g_def_vma_cnt;
++static uint32_t g_def_vma_head;
++
++static void pvr_unmap_vma_with_gen(struct pvr_device *device,
++                                   struct pvr_winsys_vma *vma,
++                                   uint64_t retire_gen)
++{
++   hakios_drm_set_unmap_gen(retire_gen);
++   device->ws->ops->vma_unmap(vma);
++   hakios_drm_clear_unmap_gen();
++   device->ws->ops->heap_free(vma);
++}
++
++void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma)
++{
++   struct pvr_def_vma_ent ready[16];
++   uint32_t nready = 0;
++   uint64_t cur_gen = hakios_drm_cur_gen();
++   uint64_t done_gen = hakios_drm_done_gen();
++
++   pthread_mutex_lock(&g_def_vma_lock);
++   /* Drain up to 16 already-retired entries first (zero GPU wait). */
++   uint32_t scan = g_def_vma_cnt;
++   uint32_t i = 0;
++   while (i < scan && nready < 16u) {
++      uint32_t idx = (g_def_vma_head + i) % PVR_DEF_VMA_MAX;
++      if (g_def_vma[idx].vma != NULL &&
++          g_def_vma[idx].device == device &&
++          g_def_vma[idx].retire_gen <= done_gen) {
++         ready[nready++] = g_def_vma[idx];
++         if (idx == g_def_vma_head) {
++            g_def_vma_head = (g_def_vma_head + 1u) % PVR_DEF_VMA_MAX;
++            g_def_vma_cnt--;
++            scan--;
++            continue;
++         }
++         g_def_vma[idx].vma = NULL;
++      }
++      i++;
++   }
++   /* Compact any nulled slots from the front. */
++   while (g_def_vma_cnt > 0 && g_def_vma[g_def_vma_head].vma == NULL) {
++      g_def_vma_head = (g_def_vma_head + 1u) % PVR_DEF_VMA_MAX;
++      g_def_vma_cnt--;
++   }
++   /* If ring is full, pop the oldest entry to unmap (waits only for that gen). */
++   if (g_def_vma_cnt >= PVR_DEF_VMA_MAX && nready < 16u) {
++      ready[nready++] = g_def_vma[g_def_vma_head];
++      g_def_vma_head = (g_def_vma_head + 1u) % PVR_DEF_VMA_MAX;
++      g_def_vma_cnt--;
++   }
++   if (g_def_vma_cnt < PVR_DEF_VMA_MAX) {
++      uint32_t tail = (g_def_vma_head + g_def_vma_cnt) % PVR_DEF_VMA_MAX;
++      g_def_vma[tail].device = device;
++      g_def_vma[tail].vma = vma;
++      g_def_vma[tail].retire_gen = cur_gen;
++      g_def_vma_cnt++;
++      vma = NULL;
++   }
++   pthread_mutex_unlock(&g_def_vma_lock);
++
++   for (uint32_t k = 0; k < nready; k++) {
++      if (ready[k].vma != NULL) {
++         pvr_unmap_vma_with_gen(ready[k].device, ready[k].vma, ready[k].retire_gen);
++      }
++   }
++   if (vma != NULL) {
++      pvr_unmap_vma_with_gen(device, vma, cur_gen);
++   }
++}
++#else
  void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma)
  {
-+   hakios_drm_set_unmap_gen(0ULL);
     device->ws->ops->vma_unmap(vma);
-+   hakios_drm_clear_unmap_gen();
     device->ws->ops->heap_free(vma);
  }
++#endif
  
+ VkResult pvr_BindBufferMemory2(VkDevice _device,
+                                uint32_t bindInfoCount,
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_instance.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_instance.c
 --- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_instance.c	2026-12-09 18:19:27.000000000 +0400
 +++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_instance.c	2026-12-25 13:00:20.429400833 +0400
