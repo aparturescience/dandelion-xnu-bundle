@@ -252,7 +252,33 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  #include <san/kasan.h>
  #include <sys/cdefs.h>
  
-@@ -4676,8 +4678,8 @@ pmap_page_protect_options_with_flush_range(
+@@ -2576,9 +2578,23 @@ static bool need_ram_ranges_init = true;
+  * @param ppn page number to check
+  */
+ bool
+-pmap_is_bad_ram(__unused ppnum_t ppn)
+-{
++pmap_is_bad_ram(ppnum_t ppn)
++{
++#if defined(MT6765)
++	pmap_paddr_t pa = ptoa(ppn);
++	return (pa >= 0x70000000ULL && pa < 0x72A00000ULL) ||
++	       (pa >= 0x78000000ULL && pa < 0x78200000ULL) ||
++	       (pa >= 0x7C000000ULL && pa < 0x80000000ULL) ||
++	       (pa >= 0x8D000000ULL && pa < 0x96800000ULL) ||
++	       (pa >= 0x9F800000ULL && pa < 0xA0000000ULL) ||
++	       (pa >= 0xB0000000ULL && pa < 0xB0400000ULL) ||
++	       (pa >= 0xBE000000ULL && pa < 0xBE400000ULL) ||
++	       (pa >= 0xBF000000ULL && pa < 0xBF400000ULL) ||
++	       (pa >= 0xBFC00000ULL && pa < 0xC0000000ULL);
++#else
++	(void)ppn;
+ 	return false;
++#endif
+ }
+ 
+ /**
+@@ -4676,8 +4692,8 @@ pmap_page_protect_options_with_flush_range(
  			}
  #endif
  			if (remove && (options & PMAP_OPTIONS_COMPRESSOR)) {
@@ -263,7 +289,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  			}
  			goto protect_skip_pve_pass1;
  		}
-@@ -6877,7 +6879,8 @@ void
+@@ -6877,7 +6893,8 @@ void
  pmap_sync_page_attributes_phys(
  	ppnum_t pp)
  {
@@ -273,7 +299,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  }
  
  #if CONFIG_COREDUMP
-@@ -11623,7 +11626,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -11623,7 +11640,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_lockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -283,7 +309,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  #endif
  }
  
-@@ -11633,7 +11637,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -11633,7 +11651,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_unlockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -323,7 +349,76 @@ diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
-@@ -1811,6 +1811,11 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+@@ -361,7 +361,11 @@ typedef struct {
+ 	vm_size_t len;
+ } ptov_table_entry;
+ 
++#if defined(MT6765)
++#define PTOV_TABLE_SIZE 16
++#else
+ #define PTOV_TABLE_SIZE 8
++#endif
+ SECURITY_READ_ONLY_LATE(static ptov_table_entry)        ptov_table[PTOV_TABLE_SIZE];
+ SECURITY_READ_ONLY_LATE(static boolean_t)               kva_active = FALSE;
+ 
+@@ -1599,8 +1603,56 @@ arm_vm_physmap_init(boot_args *args)
+ 	arm_vm_page_granular_RWNX(end_kern, phystokv(args->topOfKernelData) - end_kern,
+ 	    ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); /* Device Tree (if not locked down), RAM Disk (if present), bootArgs */
+ 
++#if defined(MT6765)
++	/*
++	 * Carve out hardware-reserved EMI-MPU / framebuffer holes so the kernel
++	 * physmap never maps or speculatively prefetches them (all 2 MiB aligned):
++	 *   0x70000000..0x72A00000 (42 MiB)  TEEI TrustZone
++	 *   0x7EC00000..0x80000000 (20 MiB)  Framebuffer + SSPM + log_store
++	 *   0x8D000000..0x96800000 (152 MiB) MD1 modem (EMI MPU)
++	 */
++	{
++		static const struct {
++			pmap_paddr_t start;
++			pmap_paddr_t end;
++		} mt6765_holes[] = {
++			{ 0x70000000ULL, 0x72A00000ULL },
++			{ 0x78000000ULL, 0x78200000ULL },
++			{ 0x7C000000ULL, 0x80000000ULL },
++			{ 0x8D000000ULL, 0x96800000ULL },
++			{ 0x9F800000ULL, 0xA0000000ULL },
++			{ 0xB0000000ULL, 0xB0400000ULL },
++			{ 0xBE000000ULL, 0xBE400000ULL },
++			{ 0xBF000000ULL, 0xBF400000ULL },
++			{ 0xBFC00000ULL, 0xC0000000ULL },
++		};
++		pmap_paddr_t cur = args->topOfKernelData;
++
++		for (size_t hi = 0; hi < sizeof(mt6765_holes) / sizeof(mt6765_holes[0]); hi++) {
++			if (cur >= real_avail_end) {
++				break;
++			}
++			if (mt6765_holes[hi].end <= cur) {
++				continue;
++			}
++			if (mt6765_holes[hi].start > cur) {
++				pmap_paddr_t seg_end = MIN(mt6765_holes[hi].start, real_avail_end);
++				arm_vm_physmap_slide(temp_ptov_table, (cur - gPhysBase + gVirtBase),
++				    seg_end - cur, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++			}
++			if (mt6765_holes[hi].end > cur) {
++				cur = mt6765_holes[hi].end;
++			}
++		}
++		if (cur < real_avail_end) {
++			arm_vm_physmap_slide(temp_ptov_table, (cur - gPhysBase + gVirtBase),
++			    real_avail_end - cur, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++		}
++	}
++#else
+ 	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+ 	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
++#endif
+ 
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+@@ -1811,6 +1863,11 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
  
  #define ARM64_PHYSMAP_SLIDE_RANGE (1ULL << 30) // 1 GB
  #define ARM64_PHYSMAP_SLIDE_MASK  (ARM64_PHYSMAP_SLIDE_RANGE - 1)
@@ -335,7 +430,7 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  
  void
  arm_vm_init(uint64_t memory_size, boot_args * args)
-@@ -2145,7 +2150,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2145,7 +2202,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  
  	ml_enable_monitor();
  
@@ -353,7 +448,45 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  
  	flush_mmu_tlb();
  	kva_active = TRUE;
-@@ -2245,7 +2260,6 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2200,8 +2267,37 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		flush_mmu_tlb();
+ 	}
+ 
++#if defined(MT6765)
++	{
++		static const struct {
++			pmap_paddr_t start;
++			pmap_paddr_t end;
++		} mt6765_holes[] = {
++			{ 0x70000000ULL, 0x72A00000ULL },
++			{ 0x78000000ULL, 0x78200000ULL },
++			{ 0x7C000000ULL, 0x80000000ULL },
++			{ 0x8D000000ULL, 0x96800000ULL },
++			{ 0x9F800000ULL, 0xA0000000ULL },
++			{ 0xB0000000ULL, 0xB0400000ULL },
++			{ 0xBE000000ULL, 0xBE400000ULL },
++			{ 0xBF000000ULL, 0xBF400000ULL },
++			{ 0xBFC00000ULL, 0xC0000000ULL },
++		};
++		uint64_t hole_bytes = 0;
++		for (size_t hi = 0; hi < sizeof(mt6765_holes) / sizeof(mt6765_holes[0]); hi++) {
++			pmap_paddr_t hs = MAX(mt6765_holes[hi].start, gPhysBase);
++			pmap_paddr_t he = MIN(mt6765_holes[hi].end, avail_end);
++			if (he > hs) {
++				hole_bytes += (he - hs);
++			}
++		}
++		sane_size = mem_size - (avail_start - gPhysBase) - hole_bytes;
++		max_mem = mem_size - hole_bytes;
++	}
++#else
+ 	sane_size = mem_size - (avail_start - gPhysBase);
+ 	max_mem = mem_size;
++#endif
+ 	vm_kernel_slid_base = segLOWESTTEXT;
+ 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
+ 	vm_kernel_stext = segTEXTB;
+@@ -2245,7 +2341,6 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  #endif
  #endif
  	pmap_bootstrap(dynamic_memory_begin);
@@ -995,7 +1128,25 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  
  	// Get the kernel memory parameters from the boot args
  	ldr		x22, [x20, BA_VIRT_BASE]			// Get the kernel virt base
-@@ -612,7 +882,52 @@ Lkernelcache_base_found:
+@@ -601,6 +871,17 @@ Lkernelcache_base_found:
+ 	 * Setup the V=P bootstrap mapping
+ 	 * x5 - total number of L2 entries to allocate
+ 	 */
++#if defined(MT6765)
++	/*
++	 * On MT6765 (dandelion), reserved EMI-MPU holes start at 0x70000000 (TEEI)
++	 * and 0x8D000000 (MD1 modem). Cap the early bootstrap mapping to 0x26000000
++	 * (608 MiB from Mach-O base 0x49004000 -> ends below 0x70000000) so TTBR0/TTBR1
++	 * never map holes; arm_vm_physmap_init() maps all valid RAM segments cleanly.
++	 */
++	MOV64	x6, 0x26000000
++	cmp		x24, x6
++	csel	x24, x6, x24, hi
++#endif
+ 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
+ 	/* create_bootstrap_mapping(vbase, pbase, num_ents, L1 table, freeptr) */
+ 	create_bootstrap_mapping x0,  x4,  x5, x1, x2, x6, x10, x11, x12, x13
+@@ -612,7 +893,52 @@ Lkernelcache_base_found:
  	/* Ensure TTEs are visible */
  	dsb		ish
  
@@ -1049,7 +1200,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  	b		common_start
  
  /*
-@@ -633,6 +948,33 @@ Lkernelcache_base_found:
+@@ -633,6 +959,33 @@ Lkernelcache_base_found:
   */
  common_start:
  
@@ -1083,7 +1234,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  #if HAS_NEX_PG
  	mov x19, lr
  	bl		EXT(set_nex_pg)
-@@ -686,7 +1028,10 @@ common_start:
+@@ -686,7 +1039,10 @@ common_start:
  	dsb		ish
  
  
@@ -1095,7 +1246,7 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  	// Setup timer interrupt routing; must be done before MMU is enabled
  	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
  	and		x15, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
-@@ -740,10 +1085,74 @@ common_start:
+@@ -740,10 +1096,74 @@ common_start:
  	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
  #endif /* HAS_APPLE_PAC */
  

@@ -17210,3 +17210,37 @@ diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  }
  
  
+@@ -1535,6 +1539,7 @@ pmap_startup(
+ 
+ 	absolutetime_to_nanoseconds(mach_absolute_time(), &start_ns);
+ 	vm_pages_count = 0;
++	unsigned int bad_ram_pages = 0;
+ 	for (i = 0; i < npages; i++) {
+ 		/* Did we run out of pages? */
+ 		if (!pmap_next_page(&phys_page)) {
+@@ -1567,14 +1572,19 @@ pmap_startup(
+ #endif
+ 		++vm_pages_count;
+ 		vm_page_init(&vm_pages[i], phys_page, FALSE);
+-		if (fill) {
+-			fillPage(phys_page, fillval);
+-		}
+-		if (vm_himemory_mode) {
+-			vm_page_release_startup(&vm_pages[i]);
++		if (pmap_is_bad_ram(phys_page)) {
++			vm_pages[i].vmp_error = TRUE;
++			++bad_ram_pages;
++		} else {
++			if (fill) {
++				fillPage(phys_page, fillval);
++			}
++			if (vm_himemory_mode) {
++				vm_page_release_startup(&vm_pages[i]);
++			}
+ 		}
+ 	}
+-	vm_page_pages = vm_pages_count; /* used to report to user space */
++	vm_page_pages = vm_pages_count - bad_ram_pages; /* used to report to user space */
+ 
+ 	if (!vm_himemory_mode) {
+ 		do {

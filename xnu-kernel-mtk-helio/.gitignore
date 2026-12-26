@@ -87,9 +87,5 @@ fw-*/
 *.apfs
 *.zst
 
-# Redmi 9A fork: the dandelion board file and the small prebuilt boot/ESP images are tracked
+# Redmi 9A fork: the dandelion board file is tracked
 !/devices/dandelion/
-!/prebuilt/
-!/prebuilt/*.img
-!/prebuilt/*.toml
-!/prebuilt/SHA256SUMS

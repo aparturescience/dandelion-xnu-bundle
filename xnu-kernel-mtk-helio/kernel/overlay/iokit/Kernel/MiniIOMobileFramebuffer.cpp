@@ -35,6 +35,8 @@
 extern "C" {
 #include <console/video_console.h>
 extern struct vc_info vinfo;            /* the boot framebuffer, as the text console knows it */
+uint64_t hakios_pvr_capture_fence(void);
+void hakios_pvr_wait_fence(uint64_t target_gen, uint32_t timeout_ms);
 }
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -368,6 +370,7 @@ public:
 	IOLock *        fSwapLock;              /* around the next five */
 	uint8_t         fSwap[SWAP_QUEUE][SWAP_SIZE];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
 	MiniIOSurface * fSwapSurfaces[SWAP_QUEUE][SWAP_LAYERS]; /* ... their surfaces, held from SwapEnd on: their maker may let go of them */
+	uint64_t        fSwapFence[SWAP_QUEUE];
 	unsigned        fSwapFirst, fSwapsWaiting;
 	/*
 	 * ... and not whenever the GPU happens to be done, but on a beat of the refresh rate
@@ -419,7 +422,7 @@ public:
 	void shot(MiniIOSurface * s);
 	bool grab(uint8_t * out, uint32_t max, uint32_t * width, uint32_t * height, uint32_t * stride);
 	uint32_t        fShotStats;
-	void show(const uint8_t * swap, MiniIOSurface ** surfaces);
+	void show(const uint8_t * swap, MiniIOSurface ** surfaces, uint64_t fence);
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
 	void reportFrameTimes(void);
@@ -541,6 +544,7 @@ uint32_t hakios_fb_zero_w, hakios_fb_zero_h, hakios_fb_zero_crop_x, hakios_fb_ze
 }
 #if defined(__arm64__) && (DEVELOPMENT || DEBUG)
 extern "C" void arm_framebuffer_log_disable(void);
+extern "C" void hakios_var_save_trigger(void);
 #endif
 
 static TUNABLE(uint32_t, gFlipOn, "fb_flip", 0);
@@ -1424,6 +1428,7 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 			MiniIOSurfaceUse(fSwapSurfaces[slot][layer], 1);
 		}
 	}
+	fSwapFence[slot] = hakios_pvr_capture_fence();
 	fSwapsWaiting++;
 	IOLockWakeup(fSwapLock, fSwap, true);
 	IOLockUnlock(fSwapLock);
@@ -1442,14 +1447,16 @@ IOMobileFramebuffer::presenter(void)
 	MiniIOSurface * surfaces[SWAP_LAYERS];
 
 	for (;;) {
+		uint64_t fence;
 		IOLockLock(fSwapLock);
 		while (fSwapsWaiting == 0) {
 			IOLockSleep(fSwapLock, fSwap, THREAD_UNINT);
 		}
 		memcpy(swap, fSwap[fSwapFirst], SWAP_SIZE);
 		memcpy(surfaces, fSwapSurfaces[fSwapFirst], sizeof(surfaces));
+		fence = fSwapFence[fSwapFirst];
 		IOLockUnlock(fSwapLock);
-		show(swap, surfaces);
+		show(swap, surfaces, fence);
 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 			if (surfaces[layer] != NULL) {
 				if (gSwapInUse) {
@@ -1464,7 +1471,7 @@ IOMobileFramebuffer::presenter(void)
 
 /* A swap's surfaces onto the panel, once the GPU is done with them. */
 void
-IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint64_t fence)
 {
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, drawn;
@@ -1598,6 +1605,20 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			}
 		}
 	}
+	if (fence != 0) {
+		bool anyGpu = false;
+		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+			if (surfaces[layer] != NULL && surfaces[layer]->gpuBound) {
+				anyGpu = true;
+				break;
+			}
+		}
+		if (anyGpu) {
+			uint64_t wt0 = mach_absolute_time();
+			hakios_pvr_wait_fence(fence, 500u);
+			fStatWaiting += mach_absolute_time() - wt0;
+		}
+	}
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
 		int32_t src[4], dst[4];
@@ -1650,8 +1671,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	if (fZero) {
 		if (zero && zeroS != NULL) {
-			/* the display reads memory, not the CPU's cache */
-			FlushPoC_DcacheRegion((vm_offset_t) zeroS->pixels(), (size_t) zeroPitch * zeroS->info.height);
+			/* the display reads memory, not the CPU's cache (skip for GPU-rendered surfaces) */
+			if (!zeroS->gpuBound) {
+				FlushPoC_DcacheRegion((vm_offset_t) zeroS->pixels(), (size_t) zeroPitch * zeroS->info.height);
+			}
 			if (!fZeroActive || fZeroPitch != zeroPitch) {
 				fOvl[OVL_REG_L0_PITCH / 4] = zeroPitch;
 				fOvl[OVL_REG_L0_SRC_SIZE / 4] = (fPanelHeight << 16) | fPanelWidth;
@@ -1736,6 +1759,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 #endif
 	}
 	fSwapsShown++;
+	if (fSwapsShown == 180) {
+		hakios_var_save_trigger();
+	}
 	if (gTouchLat) {
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu\n", swapWord(swap, SWAP_ID), micros(ready), micros(shown),
 		    micros(drawn));

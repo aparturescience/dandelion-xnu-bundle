@@ -1,0 +1,9 @@
+diff --git a/configs/blossom_defconfig b/configs/blossom_defconfig
+index 1ce14b8..cd2241a 100644
+--- a/configs/blossom_defconfig
++++ b/configs/blossom_defconfig
+@@ -6,3 +6,4 @@ CONFIG_XIAOMI_BLOSSOM=y
+ CONFIG_TEXT_BASE=0x40080000
+ CONFIG_RAMDISK_ENTRY=0x51100000
+ CONFIG_PAYLOAD_ENTRY=0x60000000
++CONFIG_LINUX_KRNL_HEADER_IMG=y

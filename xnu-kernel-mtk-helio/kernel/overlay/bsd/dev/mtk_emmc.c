@@ -82,10 +82,23 @@ static char emmc_part_name[36];
 #define R1_TRAN          4u
 #define CMD13_WORD       (13 | CMD_RSP_R1)
 #define CMD24_WORD       (24 | CMD_RSP_R1 | CMD_DTYPE_SINGLE | CMD_WRITE | CMD_BLKLEN(512))
+#define CMD25_WORD       (25 | CMD_RSP_R1 | CMD_DTYPE_MULTI  | CMD_WRITE | CMD_BLKLEN(512))
+
+/*
+ * Persistent /private/var archive store (/dev/rufs_darwin, used by /hakios/bin/var_store):
+ * var_store reads/writes two 2 GiB slots at virtual offsets [8 GiB .. 12 GiB).
+ * On dandelion's 11.9 GiB xnusys partition (where system.apfs uses [0 .. 2.36 GiB)),
+ * we map virtual [8 GiB .. 12 GiB) -> physical xnusys [4 GiB .. 8 GiB).
+ */
+#define VARSTORE_VIRT_BASE   0x200000000ULL  /* 8 GiB (var_store.c STORE_AT) */
+#define VARSTORE_SIZE        0x100000000ULL  /* 4 GiB (2 x 2 GiB slots) */
+#define VARSTORE_PHYS_BASE   0x100000000ULL  /* 4 GiB inside xnusys (safely past 2.36 GiB APFS) */
 
 static vm_offset_t msdc;
-static uint64_t emmc_lba, emmc_blocks;      /* the partition: its first block, and the image's length in blocks */
-static int emmc_bmajor = -1, emmc_cmajor = -1;
+static uint64_t emmc_lba, emmc_blocks, emmc_part_blocks;
+static int emmc_bmajor = -1, emmc_cmajor = -1, varstore_cmajor = -1;
+static int var_save_state = 0;
+static int var_busy_state = 0;
 static uint32_t emmc_int_seen;              /* MSDC_INT bits read (reading clears them) but not yet used */
 static const char *emmc_failed;
 static uint32_t emmc_failed_status;
@@ -359,6 +372,95 @@ write_block(uint64_t lba, const void *block)
 	return false;
 }
 
+static bool
+write_blocks_once(uint64_t lba, uint32_t blocks, const uint32_t *src)
+{
+	uint32_t total = blocks * 512u;
+	uint32_t sent = 0, done = 0, spin, status, response;
+
+	if (blocks == 1) {
+		return write_block_once(lba, src);
+	}
+	if (!wait_idle() || !clock_ready()) {
+		return false;
+	}
+	wr(MSDC_INTEN, 0);
+	pio_mode();
+	wr(SDC_BLK_NUM, blocks);
+	wr(MSDC_INT, INT_CMDRDY | INT_CMDTMO | INT_RSPCRCERR | INT_XFER_COMPL | INT_DATTMO | INT_DATCRCERR);
+	wr(SDC_ARG, (uint32_t)lba);
+	wr(SDC_CMD, CMD25_WORD);
+	__asm__ volatile("dsb sy" ::: "memory");
+	if (!wait_int(INT_CMDRDY, INT_CMDTMO | INT_RSPCRCERR, "mwrite command")) {
+		return false;
+	}
+	response = rd(MSDC_RESP0);
+	if (response & R1_FATAL) {
+		return fail("mwrite refused", response);
+	}
+	for (spin = 0; spin < 200000000u && !done; spin++) {
+		status = rd(MSDC_INT);
+		if (status) {
+			wr(MSDC_INT, status);
+			if (status & (INT_DATTMO | INT_DATCRCERR)) {
+				(void)stop();
+				return fail("mwrite data", status);
+			}
+			if (status & INT_XFER_COMPL) {
+				done = 1;
+				break;
+			}
+		}
+		if (sent < total && FIFO_TXCNT(rd(MSDC_FIFOCS)) == 0) {
+			uint32_t burst = total - sent;
+			if (burst > 128u) {
+				burst = 128u;
+			}
+			for (uint32_t i = 0; i < burst; i += 4) {
+				wr(MSDC_TXDATA, src[(sent + i) / 4]);
+			}
+			__asm__ volatile("dsb sy" ::: "memory");
+			sent += burst;
+		}
+	}
+	if (!done) {
+		(void)stop();
+		return fail("mwrite timeout", rd(MSDC_INT));
+	}
+	for (spin = 0; spin < 5000000u; spin++) {
+		if (FIFO_TXCNT(rd(MSDC_FIFOCS)) == 0) {
+			break;
+		}
+	}
+	emmc_int_seen = 0;
+	return stop() && write_wait_ready();
+}
+
+static bool
+write_blocks_retrying(uint64_t lba, uint32_t blocks, const void *buf)
+{
+	const uint32_t *src = (const uint32_t *)buf;
+
+	for (uint32_t attempt = 0; attempt < 2; attempt++) {
+		if (write_blocks_once(lba, blocks, src)) {
+			return true;
+		}
+		emmc_errors++;
+		pio_mode();
+		(void)stop();
+		pio_mode();
+		(void)write_wait_ready();
+	}
+	/* Fallback to proven single-block CMD24 if multi-block write ever fails. */
+	const uint8_t *p = (const uint8_t *)buf;
+	for (uint32_t i = 0; i < blocks; i++) {
+		if (!write_block(lba + i, p + (size_t)i * 512u)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /* ---- the partitions ---- */
 
 static uint32_t sector[128] __attribute__((aligned(16)));
@@ -423,6 +525,7 @@ find_partition(void)
 		printf("emmc: no %s partition\n", EMMC_PART);
 		return false;
 	}
+	emmc_part_blocks = emmc_blocks;
 	/* as long as its APFS containers, back to back, as the loader measured it for md0 */
 	for (at = 0; at < emmc_blocks * 512;) {
 		uint32_t bs;
@@ -734,6 +837,8 @@ emmc_log_init(void)
 	emmc_log_ready = true;
 	emmc_log_dirty = true;
 	(void)log_stage_locked(marker, sizeof(marker) - 1);
+	extern void hakios_keep_replay(void);
+	hakios_keep_replay();
 	lck_mtx_lock(&emmc_lock);
 	(void)log_flush_locked(false, 64);
 	lck_mtx_unlock(&emmc_lock);
@@ -863,6 +968,115 @@ emmc_read(dev_t dev, struct uio *uio, __unused int ioflag)
 	return physio(emmc_strategy, NULL, dev, B_READ, (u_int (*)(buf_t))emmc_size, uio, 512);
 }
 
+static int
+varstore_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
+{
+	if (emmc_part_blocks * 512ULL < VARSTORE_PHYS_BASE + VARSTORE_SIZE ||
+	    emmc_blocks * 512ULL > VARSTORE_PHYS_BASE) {
+		return ENXIO;
+	}
+	return 0;
+}
+
+static int
+varstore_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
+{
+	return 0;
+}
+
+static int
+varstore_rdwr(struct uio *uio, bool is_write)
+{
+	off_t voff = uio_offset(uio);
+	user_ssize_t resid = uio_resid(uio);
+	uint8_t *buf;
+	const uint32_t chunk_bytes = EMMC_MAX_BLOCKS * 512u; /* 128 KiB */
+	int error = 0;
+
+	if (voff < (off_t)VARSTORE_VIRT_BASE || resid < 0 ||
+	    (uint64_t)voff >= VARSTORE_VIRT_BASE + VARSTORE_SIZE ||
+	    (uint64_t)resid > (VARSTORE_VIRT_BASE + VARSTORE_SIZE) - (uint64_t)voff ||
+	    (voff & 511) != 0 || (resid & 511) != 0) {
+		return is_write ? EROFS : EINVAL;
+	}
+	if (resid == 0) {
+		return 0;
+	}
+	buf = kalloc_data(chunk_bytes, Z_WAITOK);
+	if (buf == NULL) {
+		return ENOMEM;
+	}
+	while (uio_resid(uio) > 0 && error == 0) {
+		uint64_t cur_voff = (uint64_t)uio_offset(uio);
+		uint64_t poff = (cur_voff - VARSTORE_VIRT_BASE) + VARSTORE_PHYS_BASE;
+		uint64_t lba = emmc_lba + (poff >> 9);
+		uint32_t n = (uint32_t)MIN((uint64_t)uio_resid(uio), (uint64_t)chunk_bytes);
+		uint32_t blks = n >> 9;
+
+		if (is_write) {
+			error = uiomove((caddr_t)buf, (int)n, uio);
+			if (error != 0) {
+				break;
+			}
+			lck_mtx_lock(&emmc_lock);
+			if (!write_blocks_retrying(lba, blks, buf)) {
+				error = EIO;
+			}
+			lck_mtx_unlock(&emmc_lock);
+		} else {
+			lck_mtx_lock(&emmc_lock);
+			if (!read_retrying(lba, blks, (uint32_t *)(void *)buf)) {
+				error = EIO;
+			}
+			lck_mtx_unlock(&emmc_lock);
+			if (error != 0) {
+				break;
+			}
+			error = uiomove((caddr_t)buf, (int)n, uio);
+		}
+	}
+	kfree_data(buf, chunk_bytes);
+	return error;
+}
+
+static int
+varstore_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	return varstore_rdwr(uio, false);
+}
+
+static int
+varstore_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	return varstore_rdwr(uio, true);
+}
+
+static const struct cdevsw varstore_cdevsw = {
+	.d_open       = varstore_open,
+	.d_close      = varstore_close,
+	.d_read       = varstore_read,
+	.d_write      = varstore_write,
+	.d_ioctl      = eno_ioctl,
+	.d_stop       = eno_stop,
+	.d_reset      = eno_reset,
+	.d_ttys       = NULL,
+	.d_select     = eno_select,
+	.d_mmap       = eno_mmap,
+	.d_strategy   = eno_strat,
+	.d_reserved_1 = eno_getc,
+	.d_reserved_2 = eno_putc,
+	.d_type       = D_DISK,
+};
+
+void
+hakios_var_save_trigger(void)
+{
+	if (var_save_state == 1) {
+		var_save_state = 2; /* VAR_SAVE_WANTED */
+		printf("emmc: triggering var_store save of /private/var to xnusys (4..8 GiB)\n");
+	}
+}
+
 static const struct bdevsw emmc_bdevsw = {
 	.d_open     = emmc_open,
 	.d_close    = emmc_close,
@@ -942,6 +1156,7 @@ mtk_emmc_root(dev_t *root)
 		printf("emmc: no room among the devices (%d, %d)\n", emmc_bmajor, emmc_cmajor);
 		return ENXIO;
 	}
+	varstore_cmajor = cdevsw_add(-1, &varstore_cdevsw);
 	*root = makedev(emmc_bmajor, 0);
 	return 0;
 }
@@ -955,6 +1170,13 @@ mtk_emmc_devfs(void)
 	if (devfs_make_node(makedev(emmc_bmajor, 0), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "emmc0") == NULL ||
 	    devfs_make_node(makedev(emmc_cmajor, 0), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "remmc0") == NULL) {
 		printf("emmc: no /dev nodes\n");
+	}
+	if (varstore_cmajor >= 0 &&
+	    emmc_part_blocks * 512ULL >= VARSTORE_PHYS_BASE + VARSTORE_SIZE &&
+	    emmc_blocks * 512ULL <= VARSTORE_PHYS_BASE) {
+		if (devfs_make_node(makedev(varstore_cmajor, 0), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "rufs_darwin") != NULL) {
+			printf("emmc: /dev/rufs_darwin ready for var_store (4..8 GiB of %s)\n", EMMC_PART);
+		}
 	}
 }
 
@@ -973,3 +1195,7 @@ emmc_sysctl SYSCTL_HANDLER_ARGS
 SYSCTL_DECL(_kern_hakios);
 SYSCTL_PROC(_kern_hakios, OID_AUTO, emmc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, emmc_sysctl, "A",
     "the eMMC's reads so far");
+SYSCTL_INT(_kern_hakios, OID_AUTO, var_save, CTLFLAG_RW | CTLFLAG_LOCKED, &var_save_state, 0,
+    "var_store save handshake (0=none 1=idle 2=wanted 3=done)");
+SYSCTL_INT(_kern_hakios, OID_AUTO, var_busy, CTLFLAG_RW | CTLFLAG_LOCKED, &var_busy_state, 0,
+    "var_store single-writer claim");

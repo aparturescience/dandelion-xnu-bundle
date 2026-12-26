@@ -1,0 +1,217 @@
+diff --git a/Makefile b/Makefile
+index b7e0cf5d..2b787f97 100644
+--- a/Makefile
++++ b/Makefile
+@@ -646,7 +646,9 @@ endif
+ ifneq ($(GCC_TOOLCHAIN),)
+ CLANG_FLAGS	+= --gcc-toolchain=$(GCC_TOOLCHAIN)
+ endif
++ifneq ($(LLVM_IAS),1)
+ CLANG_FLAGS	+= -no-integrated-as
++endif
+ KBUILD_CFLAGS	+= $(CLANG_FLAGS)
+ KBUILD_CPPFLAGS	+= $(CLANG_FLAGS)
+ KBUILD_AFLAGS	+= $(CLANG_FLAGS)
+diff --git a/arch/arm/cpu/armv8/u-boot.lds b/arch/arm/cpu/armv8/u-boot.lds
+index 231ab28b..2145a768 100644
+--- a/arch/arm/cpu/armv8/u-boot.lds
++++ b/arch/arm/cpu/armv8/u-boot.lds
+@@ -154,7 +154,7 @@ SECTIONS
+ 	/*
+ 	 * arch/arm/lib/crt0_64.S assumes __bss_start - __bss_end % 8 == 0
+ 	 */
+-	.bss ADDR(.rela.dyn) (OVERLAY) : {
++	.bss ALIGN(8) (NOLOAD) : {
+ 		__bss_start = .;
+ 		*(.bss*)
+ 		. = ALIGN(8);
+diff --git a/arch/arm/dts/Makefile b/arch/arm/dts/Makefile
+index 22f10c8e..1a2e6c74 100644
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -1072,6 +1072,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += \
+ 	mt7986b-emmc-rfb.dtb \
+ 	mt7988-rfb.dtb \
+ 	mt7988-sd-rfb.dtb \
++	mt6765-xiaomi-dandelion.dtb \
+ 	mt8183-pumpkin.dtb \
+ 	mt8366-genio-360-evk.dtb \
+ 	mt8371-genio-520-evk.dtb \
+diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
+index cd841098..8a6b9853 100644
+--- a/arch/arm/mach-mediatek/Kconfig
++++ b/arch/arm/mach-mediatek/Kconfig
+@@ -9,6 +9,14 @@ config SYS_VENDOR
+ choice
+ 	prompt "MediaTek board select"
+ 
++config TARGET_MT6765
++	bool "MediaTek MT6765/MT6762 SoC"
++	select ARM64
++	select LINUX_KERNEL_IMAGE_HEADER
++	help
++	  The MediaTek MT6765/MT6762G (Helio P35/G25) is an ARM64-based SoC
++	  with eight Cortex-A53 cores. Used in Xiaomi Redmi 9A (dandelion).
++
+ config TARGET_MT7622
+ 	bool "MediaTek MT7622 SoC"
+ 	select ARM64
+@@ -165,12 +173,15 @@ config MTK_MEM_MAP_DDR_BASE_PHY
+ 	help
+ 	  Target-specific DDR physical base address.
+ 
++config LNX_KRNL_IMG_TEXT_OFFSET_BASE
++	default 0x60000000 if TARGET_MT6765
++
+ config MTK_MEM_MAP_DDR_SIZE
+ 	hex "DDR .size in mem_map"
+ 	default 0x200000000 if TARGET_MT7987 || TARGET_MT7988 || TARGET_MT8188 || TARGET_MT8195
+ 	default 0x100000000 if TARGET_MT8366
+ 	default 0xc0000000 if TARGET_MT8365
+-	default 0x80000000 if TARGET_MT7981 || TARGET_MT7986 || TARGET_MT8183
++	default 0x80000000 if TARGET_MT6765 || TARGET_MT7981 || TARGET_MT7986 || TARGET_MT8183
+ 	default 0x40000000 if TARGET_MT7622 || TARGET_MT8512
+ 	default 0x20000000
+ 	help
+@@ -187,7 +198,9 @@ endif
+ 
+ config SYS_BOARD
+ 	string "Board name"
++	default "mt6765" if TARGET_MT6765
+ 	default "mt7622" if TARGET_MT7622
++	default "mt6765" if TARGET_MT6765
+ 	default "mt7623" if TARGET_MT7623
+ 	default "mt7629" if TARGET_MT7629
+ 	default "mt7981" if TARGET_MT7981
+@@ -205,6 +218,7 @@ config SYS_BOARD
+ 	  be used.
+ 
+ config SYS_CONFIG_NAME
++	default "mt6765" if TARGET_MT6765
+ 	default "mt7623" if TARGET_MT7623
+ 	default "mt7629" if TARGET_MT7629
+ 	default "mt7981" if TARGET_MT7981
+diff --git a/arch/arm/mach-mediatek/Makefile b/arch/arm/mach-mediatek/Makefile
+index 661fc0b8..c775e9c2 100644
+--- a/arch/arm/mach-mediatek/Makefile
++++ b/arch/arm/mach-mediatek/Makefile
+@@ -6,6 +6,7 @@ obj-$(CONFIG_MTK_TZ_MOVABLE)	+= tzcfg.o
+ obj-$(CONFIG_XPL_BUILD)	+= spl.o
+ obj-$(CONFIG_$(PHASE_)MTK_FIRMWARE_AB) += spl_ab.o mtk_ab.o
+ 
++obj-$(CONFIG_TARGET_MT6765) += mt6765/
+ obj-$(CONFIG_TARGET_MT7622) += mt7622/
+ obj-$(CONFIG_TARGET_MT7623) += mt7623/
+ obj-$(CONFIG_TARGET_MT7629) += mt7629/
+diff --git a/drivers/button/Kconfig b/drivers/button/Kconfig
+index f9a1c3e2..aa089471 100644
+--- a/drivers/button/Kconfig
++++ b/drivers/button/Kconfig
+@@ -56,4 +56,13 @@ config BUTTON_SNVS_PWRKEY
+ 	  This is the SNVS powerkey driver for the Freescale i.MX application
+ 	  processors.
+ 
++config BUTTON_MT6765
++	bool "MediaTek MT6765/MT6357 hardware buttons"
++	depends on BUTTON
++	depends on TARGET_MT6765
++	help
++	  Enable support for hardware buttons on MediaTek MT6765 + MT6357
++	  devices (Volume Up via SoC GPIO, Volume Down and Power via MT6357
++	  PMIC TOPSTATUS over PWRAP).
++
+ endmenu
+diff --git a/drivers/button/Makefile b/drivers/button/Makefile
+index 336bbc94..79ef9a10 100644
+--- a/drivers/button/Makefile
++++ b/drivers/button/Makefile
+@@ -6,4 +6,5 @@ obj-$(CONFIG_BUTTON) += button-uclass.o
+ obj-$(CONFIG_BUTTON_ADC) += button-adc.o
+ obj-$(CONFIG_BUTTON_GPIO) += button-gpio.o
+ obj-$(CONFIG_BUTTON_QCOM_PMIC) += button-qcom-pmic.o
+-obj-$(CONFIG_BUTTON_SNVS_PWRKEY) += button-snvs-pwrkey.o
+\ No newline at end of file
++obj-$(CONFIG_BUTTON_SNVS_PWRKEY) += button-snvs-pwrkey.o
++obj-$(CONFIG_BUTTON_MT6765) += button-mt6765.o
+\ No newline at end of file
+diff --git a/drivers/serial/serial_mtk.c b/drivers/serial/serial_mtk.c
+index 16e4fc08..24b87a32 100644
+--- a/drivers/serial/serial_mtk.c
++++ b/drivers/serial/serial_mtk.c
+@@ -8,6 +8,7 @@
+ 
+ #include <clk.h>
+ #include <config.h>
++#include <cpu_func.h>
+ #include <div64.h>
+ #include <dm.h>
+ #include <dm/device.h>
+@@ -180,11 +181,41 @@ set_baud:
+ 	writel(frac_m, &priv->regs->fracdiv_m);
+ }
+ 
++#ifdef CONFIG_TARGET_MT6765
++static void mt6765_ramoops_putc(const char ch)
++{
++	volatile u32 *hdr = (volatile u32 *)0x47d1f000UL;
++	volatile u8 *data = (volatile u8 *)0x47d1f00cUL;
++	u32 pos;
++
++	if (hdr[0] != 0x43474244U) {
++		hdr[0] = 0x43474244U;
++		hdr[1] = 0;
++		hdr[2] = 0;
++	}
++	pos = hdr[2];
++	if (pos < 0x3ff00U) {
++		data[pos] = (u8)ch;
++		pos++;
++		hdr[1] = pos;
++		hdr[2] = pos;
++		if (ch == '\n' || (pos & 0x3f) == 0) {
++			flush_dcache_range(0x47d1f000UL, 0x47d1f040UL);
++			flush_dcache_range((ulong)&data[pos & ~0x3fU],
++					   (ulong)&data[(pos & ~0x3fU) + 0x80U]);
++		}
++	}
++}
++#endif
++
+ static int _mtk_serial_putc(struct mtk_serial_priv *priv, const char ch)
+ {
+ 	if (!(readl(&priv->regs->lsr) & UART_LSR_THRE))
+ 		return -EAGAIN;
+ 
++#ifdef CONFIG_TARGET_MT6765
++	mt6765_ramoops_putc(ch);
++#endif
+ 	writel(ch, &priv->regs->thr);
+ 
+ 	if (ch == '\n')
+diff --git a/drivers/video/video-uclass.c b/drivers/video/video-uclass.c
+index 22183d00..f7930809 100644
+--- a/drivers/video/video-uclass.c
++++ b/drivers/video/video-uclass.c
+@@ -355,7 +355,8 @@ u32 video_index_to_colour(struct video_priv *priv, enum colour_idx idx)
+ 				       (colours[idx].g << 16) |
+ 				       (colours[idx].b << 8) | 0xff;
+ 			default:
+-				return (colours[idx].r << 16) |
++				return 0xff000000U |
++				       (colours[idx].r << 16) |
+ 				       (colours[idx].g <<  8) |
+ 				       (colours[idx].b <<  0);
+ 			}
+diff --git a/lib/efi_loader/efi_gop.c b/lib/efi_loader/efi_gop.c
+index ae44d140..9edcd5c3 100644
+--- a/lib/efi_loader/efi_gop.c
++++ b/lib/efi_loader/efi_gop.c
+@@ -231,7 +231,7 @@ static __always_inline efi_status_t gop_blt_int(struct efi_gop *this,
+ 			case EFI_BLT_VIDEO_FILL:
+ 			case EFI_BLT_VIDEO_TO_VIDEO:
+ 				if (vid_bpp == 32)
+-					fb32[dlineoff + j + dx] = *(u32 *)&pix;
++					fb32[dlineoff + j + dx] = *(u32 *)&pix | 0xff000000U;
+ 				else if (vid_bpp == 30)
+ 					fb32[dlineoff + j + dx] =
+ 						efi_blt_col_to_vid30(&pix);

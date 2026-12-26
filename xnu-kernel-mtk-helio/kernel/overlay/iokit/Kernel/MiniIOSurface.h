@@ -125,6 +125,7 @@ public:
 	uint64_t                        maliSeq;        /* the last Mali job that draws into it (HakiosMali) */
 	uint32_t                        purgeable;
 	bool                            traced;         /* made by a program of boot-arg surftrace_of: its ports are said too */
+	bool                            gpuBound;       /* imported by HakiosPVR for GPU rendering; skip CPU PoC flush on flip */
 
 	virtual bool
 	init(void) APPLE_KEXT_OVERRIDE

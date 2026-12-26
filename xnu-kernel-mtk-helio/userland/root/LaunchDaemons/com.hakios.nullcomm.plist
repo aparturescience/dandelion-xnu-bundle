@@ -30,6 +30,8 @@
 		<true/>
 		<key>com.apple.commcenter.mobile-helper-xpc</key>
 		<true/>
+		<key>com.apple.telephonyutilities.callservicesdaemon.neighborhood-activities</key>
+		<true/>
 	</dict>
 	<key>ProgramArguments</key>
 	<array>
@@ -45,6 +47,7 @@
 		<string>com.apple.commcenter.xpc</string>
 		<string>com.apple.ipTelephony</string>
 		<string>com.apple.commcenter.mobile-helper-xpc</string>
+		<string>com.apple.telephonyutilities.callservicesdaemon.neighborhood-activities</string>
 	</array>
 	<key>KeepAlive</key>
 	<true/>

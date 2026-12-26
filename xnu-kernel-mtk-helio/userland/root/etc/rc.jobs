@@ -1,5 +1,7 @@
 # Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
 /hakios/bin/hello_dyn started by launchd
+/hakios/bin/pvr_vk_test
+/hakios/bin/zink_gl_test
 /hakios/bin/svc_test
 /hakios/bin/surf_test
 /bin/ps -A

@@ -64,6 +64,7 @@
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -303,8 +304,10 @@ struct eagl {
 		unsigned other_spans, other_ends;       /* line draws into other targets */
 	} line;
 	/* a frame's worth */
-	unsigned calls, draws, triangles, uploads, clears, last_draws;
+	unsigned calls, draws, triangles, uploads, clears, last_draws, fl_cnt;
 	uint64_t upload_bytes, began, attaching, flushing;
+	uint64_t mc_us, lock_us, emc_us, lmc_us, gl_us, draw_us, mc_calls;
+	uint64_t cur_gl_began;
 	/* everything so far */
 	unsigned frames, shaders, programs, errors, shared, refused;
 	uint64_t all_calls, all_draws, all_triangles, readback_us, wait_us, attach_us, flush_us, frame_us;
@@ -332,6 +335,10 @@ static int trace_listed;                        /* the draw at hand is one of th
 static int all_shaders;                         /* boot-arg glshaders=1: the text of every shader, not of the first two */
 static struct group_texture *group_of(struct eagl *e, GLuint texture);
 static __thread struct eagl *current;
+static __thread unsigned enter_depth;
+static pthread_mutex_t g_gl_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct eagl *g_bound_ctx;
+static pthread_t g_bound_tid;
 static struct eagl *contexts[8];
 static uint32_t slot_calls[SLOTS];
 static int check_errors = 1;            /* ask the library for an error after every call (the first frames) */
@@ -382,11 +389,39 @@ static void clear_now(struct eagl *e);
 static void
 eagl_enter(struct eagl *e, unsigned offset)
 {
-	if (current != e) {
-		if (!hakios_gl_make_current(e->gl)) {
-			say("hakios-gl: the context cannot be made this thread's\n");
+	if (enter_depth++ == 0) {
+		uint64_t t0 = now_us(), t1, t2;
+		pthread_t self = pthread_self();
+
+		pthread_mutex_lock(&g_gl_lock);
+		t1 = now_us();
+		e->lock_us += t1 - t0;
+		if (g_bound_ctx == e && pthread_equal(g_bound_tid, self)) {
+			current = e;
+		} else {
+			if (g_bound_ctx != NULL && !pthread_equal(g_bound_tid, self)) {
+				static int xsaid;
+				if (xsaid++ < 10) {
+					say("hakios-gl: cross-thread enter while bound (in_frame=%d)\n", e->in_frame ? 1 : 0);
+				}
+			}
+			if (!hakios_gl_make_current(e->gl)) {
+				static int said;
+				if (said++ < 10) {
+					say("hakios-gl: the context cannot be made this thread's\n");
+				}
+			} else {
+				current = e;
+				g_bound_ctx = e;
+				g_bound_tid = self;
+			}
+			t2 = now_us();
+			e->emc_us += t2 - t1;
+			e->mc_us += t2 - t1;
+			e->mc_calls++;
 		}
-		current = e;
+		e->mc_us += t1 - t0;
+		e->cur_gl_began = now_us();
 	}
 	slot_calls[offset / 8]++;
 	e->calls++;
@@ -400,19 +435,39 @@ eagl_leave(struct eagl *e, unsigned offset)
 {
 	GLenum error;
 
-	if (check_errors && offset != 0x338 && (error = glGetError()) != 0) {
+	if (current != NULL && check_errors && offset != 0x338 && (error = glGetError()) != 0) {
 		if (e->errors++ < 60) {
 			say("hakios-gl: %s: error %#x\n", eagl_slot_name(offset), error);
 		}
 	}
 	if (slow_calls_us != 0) {
+		static unsigned slow_said;
 		uint64_t now = now_us();
 
 		/* "tl: slow NAME US at US, frame N": a call that took long, and when it ended (tools/frames.py) */
-		if (now - call_began_us >= slow_calls_us) {
+		if (e->frames >= 2 && now - call_began_us >= slow_calls_us && slow_said < 80) {
+			slow_said++;
 			say("tl: slow %s %llu at %llu, frame %u%s\n", eagl_slot_name(offset), now - call_began_us, now, e->frames + 1,
 			    e->in_frame ? "" : " (before its first draw)");
 		}
+	}
+	if (--enter_depth == 0) {
+		uint64_t t0 = now_us();
+		e->gl_us += t0 - e->cur_gl_began;
+		if (current != NULL && !e->in_frame) {
+			hakios_gl_make_current(NULL);
+			current = NULL;
+			if (g_bound_ctx == e) {
+				g_bound_ctx = NULL;
+			}
+			uint64_t dt = now_us() - t0;
+			e->lmc_us += dt;
+			e->mc_us += dt;
+			e->mc_calls++;
+		} else if (current != NULL) {
+			current = NULL;
+		}
+		pthread_mutex_unlock(&g_gl_lock);
 	}
 }
 
@@ -426,6 +481,7 @@ eagl_missing(void *context, unsigned offset)
 	if (slot_calls[offset / 8] == 1) {
 		say("hakios-gl: CALLED AND NOT THERE: entry %#x, %s\n", offset, eagl_slot_name(offset));
 	}
+	eagl_leave(e, offset);
 	return 0;
 }
 
@@ -626,7 +682,7 @@ surface_shared(struct eagl *e, struct image *image)
 {
 	IOSurfaceRef surface = image->surface;
 
-	if (!share_surfaces || image->invert || image->alpha_first || image->format != GL_BGRA || image->type != GL_UNSIGNED_BYTE ||
+	if (!share_surfaces || !image->target || image->invert || image->alpha_first || image->format != GL_BGRA || image->type != GL_UNSIGNED_BYTE ||
 	    image->plane != 0 || (size_t)image->width != IOSurfaceGetWidth(surface) ||
 	    (size_t)image->height != IOSurfaceGetHeight(surface) ||
 	    !hakios_gl_surface_texture(e->gl, IOSurfaceGetID(surface))) {
@@ -807,6 +863,22 @@ target_to_surface(struct eagl *e, struct image *image)
 			for (GLsizei y = 0; y < image->height; y++) {
 				glReadPixels(0, y, image->width, 1, GL_BGRA, GL_UNSIGNED_BYTE, base + row * (size_t)(image->height - 1 - y));
 			}
+		}
+		if (e->frames == 0 || e->frames == 1 || e->frames == 4 || e->frames == 5 ||
+		    e->frames == 10 || e->frames == 20 || e->frames == 25) {
+			const uint32_t *px = (const uint32_t *)base;
+			size_t stride = row / 4;
+			unsigned nz = 0;
+			for (GLsizei sy = 0; sy < image->height; sy += 32) {
+				for (GLsizei sx = 0; sx < image->width; sx += 32) {
+					if ((px[(size_t)sy * stride + (size_t)sx] & 0x00FFFFFFu) != 0) {
+						nz++;
+					}
+				}
+			}
+			say("hakios-gl: frame %u readback %dx%d inv=%d p(0)=%#x p(mid)=%#x lit=%u\n",
+			    e->frames + 1, image->width, image->height, image->invert ? 1 : 0,
+			    px[0], px[(size_t)(image->height / 2) * stride + (size_t)(image->width / 2)], nz);
 		}
 		glPixelStorei(GL_PACK_ROW_LENGTH, 0);
 		IOSurfaceUnlock(surface, 0, NULL);
@@ -1117,22 +1189,32 @@ frame_end(struct eagl *e, bool finished)
 		e->most_triangles = e->triangles;
 	}
 	if (e->frames <= 40 || e->frames % 20 == 0) {
+		uint64_t tot = after - e->began;
+		uint64_t in_lib = e->mc_us + e->gl_us;
+		int64_t out = (int64_t)tot - (int64_t)in_lib;
 		say("hakios-gl: frame %u: %u GL calls, %u draws, %u triangles, %u clears; %u textures refilled from IOSurfaces "
 		    "(%llu KB); %u picture%s copied out, %u drawn in place; %llu us (%llu handing on, %llu waiting, %llu copying "
 		    "out), %llu before it for the IOSurfaces\n", e->frames, e->calls, e->draws, e->triangles, e->clears, e->uploads,
-		    e->upload_bytes >> 10, copied, copied == 1 ? "" : "s", in_place, after - e->began, e->flushing, waited - before,
+		    e->upload_bytes >> 10, copied, copied == 1 ? "" : "s", in_place, tot, e->flushing, waited - before,
 		    after - waited, e->attaching);
+		say("hakios-gl: prof %u: tot=%llu mc=%llu(%llu) lock=%llu emc=%llu lmc=%llu gl=%llu fl=%llu(%u) draw=%llu out=%lld\n",
+		    e->frames, (unsigned long long)tot, (unsigned long long)e->mc_us,
+		    (unsigned long long)e->mc_calls, (unsigned long long)e->lock_us,
+		    (unsigned long long)e->emc_us, (unsigned long long)e->lmc_us,
+		    (unsigned long long)e->gl_us, (unsigned long long)e->flushing, e->fl_cnt,
+		    (unsigned long long)e->draw_us, (long long)out);
 	}
 	if (e->frames == 30 || e->frames % 200 == 0) {
 		summary(e);
 	}
 	census_report();
-	if (e->frames == 600 && e->errors == 0) {
+	if (e->frames == 60) {
 		check_errors = 0;
 	}
 	e->last_draws = e->draws;
-	e->calls = e->draws = e->triangles = e->uploads = e->clears = 0;
+	e->calls = e->draws = e->triangles = e->uploads = e->clears = e->fl_cnt = 0;
 	e->upload_bytes = e->attaching = e->flushing = 0;
+	e->mc_us = e->lock_us = e->emc_us = e->lmc_us = e->gl_us = e->draw_us = e->mc_calls = 0;
 }
 
 #ifndef GL_BLEND
@@ -3113,6 +3195,7 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 	if (trace_placing) {
 		trace_placed_draw(e, mode, 0, NULL, first, count);
 	}
+	uint64_t dt0 = now_us();
 	if (skipping != 0 && skip_draw(e)) {
 		/* glskip=N: nothing is drawn, so that what this program puts there can be seen missing */
 	} else if (group_draw_begin(e, enabled)) {
@@ -3125,6 +3208,7 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 			plain_draw_end(e, enabled);
 		}
 	}
+	e->draw_us += now_us() - dt0;
 	if (trace_listed) {
 		trace_placed_look(e);
 	}
@@ -3153,6 +3237,7 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 	if (trace_placing) {
 		trace_placed_draw(e, mode, type, indices, 0, count);
 	}
+	uint64_t dt0 = now_us();
 	if (skipping != 0 && skip_draw(e)) {
 		/* glskip=N: see my_glDrawArrays */
 	} else if (group_draw_begin(e, enabled)) {
@@ -3165,6 +3250,7 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 			plain_draw_end(e, enabled);
 		}
 	}
+	e->draw_us += now_us() - dt0;
 	if (trace_listed) {
 		trace_placed_look(e);
 	}
@@ -3203,6 +3289,7 @@ my_glFlush(void *context)
 	began = now_us();
 	glFlush();
 	e->flushing += now_us() - began;
+	e->fl_cnt++;
 	frame_end(e, false);
 	EAGL_LEAVE(e, 0x2d8);
 }
@@ -3584,6 +3671,7 @@ my_glFramebufferParameteriAPPLE(void *context, GLenum target, GLenum name, GLint
 	if (slot_calls[0x2008 / 8] <= 4) {
 		say("hakios-gl: glFramebufferParameteriAPPLE(%#x, %#x, %d): nothing done\n", target, name, value);
 	}
+	EAGL_LEAVE(e, 0x2008);
 }
 
 /* EXT_debug_marker: names for a debugger's list of calls. */
@@ -3593,6 +3681,7 @@ my_glInsertEventMarkerEXT(void *context, GLsizei length, const GLchar *marker)
 	(void)length;
 	(void)marker;
 	EAGL_ENTER(context, 0x1988);
+	EAGL_LEAVE(context, 0x1988);
 }
 
 static void
@@ -3601,12 +3690,14 @@ my_glPushGroupMarkerEXT(void *context, GLsizei length, const GLchar *marker)
 	(void)length;
 	(void)marker;
 	EAGL_ENTER(context, 0x1990);
+	EAGL_LEAVE(context, 0x1990);
 }
 
 static void
 my_glPopGroupMarkerEXT(void *context)
 {
 	EAGL_ENTER(context, 0x1998);
+	EAGL_LEAVE(context, 0x1998);
 }
 
 /*
@@ -3707,6 +3798,7 @@ my_glShaderSource(void *context, GLuint shader, GLsizei count, const GLchar *con
 	}
 	if ((text = calloc(1, 2 * size + 64)) == NULL) {
 		glShaderSource(shader, count, strings, lengths);
+		EAGL_LEAVE(e, 0x12a0);
 		return;
 	}
 	for (GLsizei i = 0; i < count; i++) {
@@ -3825,8 +3917,13 @@ my_initWithAPI(id self, SEL selector, unsigned long api, id properties)
 		say("hakios-gl: no context of API %lu\n", api);
 		return nil;
 	}
+	pthread_mutex_lock(&g_gl_lock);
 	if ((e->gl = hakios_gl_create((int)api)) == NULL || !hakios_gl_make_current(e->gl)) {
 		say("hakios-gl: %s gives no OpenGL ES %lu context\n", hakios_gl_library(), api);
+		if (e->gl != NULL) {
+			hakios_gl_destroy(e->gl);
+		}
+		pthread_mutex_unlock(&g_gl_lock);
 		free(e);
 		return nil;
 	}
@@ -3839,6 +3936,10 @@ my_initWithAPI(id self, SEL selector, unsigned long api, id properties)
 	say("hakios-gl: an OpenGL ES %lu context for CoreAnimation, by %s: %s; %s; shaders %s\n", api, hakios_gl_library(),
 	    (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
 	    (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
+	/* Release EGL context so CoreAnimation's render thread can bind it (EGL forbids cross-thread current). */
+	hakios_gl_make_current(NULL);
+	current = NULL;
+	pthread_mutex_unlock(&g_gl_lock);
 	return self;
 }
 
@@ -3912,6 +4013,7 @@ my_texImageIOSurface(id self, SEL selector, IOSurfaceRef surface, unsigned long 
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
 	if (target != GL_TEXTURE_2D || texture == 0 || (image = image_new(e, (GLuint)texture, surface)) == NULL) {
 		say("hakios-gl: -texImageIOSurface: target %#lx, texture %d: not done\n", target, texture);
+		eagl_leave(e, 0);
 		return NO;
 	}
 	image->to = (GLenum)target;
@@ -3965,6 +4067,7 @@ my_attachImage(id self, SEL selector, unsigned long target, IOSurfaceRef surface
 	    (image = image_new(e, (GLuint)texture, surface)) == NULL) {
 		say("hakios-gl: -attachImage: target %#lx, texture %d, an IOSurface of '%.4s': not done\n", target, texture,
 		    (const char *)&(uint32_t){ __builtin_bswap32(pixels) });
+		eagl_leave(e, 0);
 		return NO;
 	}
 	image->target = true;
@@ -4021,11 +4124,14 @@ my_dealloc(id self, SEL selector)
 				contexts[i] = NULL;
 			}
 		}
-		if (current == e) {
+		pthread_mutex_lock(&g_gl_lock);
+		if (current == e || g_bound_ctx == e) {
 			hakios_gl_make_current(NULL);
 			current = NULL;
+			g_bound_ctx = NULL;
 		}
 		hakios_gl_destroy(e->gl);
+		pthread_mutex_unlock(&g_gl_lock);
 		free(e);
 	}
 	((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&super, selector);

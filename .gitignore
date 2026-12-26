@@ -13,3 +13,6 @@ __pycache__/
 !/xnu-kernel-mtk-helio/system/*.py
 /xnu-kernel-mtk-helio/backup/
 /xnu-kernel-mtk-helio/userland/system.apfs
+/xnu-kernel-mtk-helio/fw/
+*.fw
+tools/__pycache__/

@@ -13,7 +13,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/hakios_input.h>
 #include "hakios_board.h"
-#include "nt36525b_hlt.h"
+#include "nt36525b_djn.h"
 #define NVT_TOUCH_HAS_FIRMWARE 1
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern kern_return_t thread_terminate(thread_t thread);
@@ -143,6 +143,11 @@ struct angelican_touch_state {
 	uint32_t last_x[TOUCH_FINGERS];
 	uint32_t last_y[TOUCH_FINGERS];
 	unsigned consecutive_errors;
+	unsigned wdt_cnt;
+	unsigned logged_touches;
+	unsigned spi_tick;
+	unsigned spi_sample;
+	bool spi_mode3;
 	bool mapped;
 	bool started;
 };
@@ -243,6 +248,12 @@ ang_touch_pins_init(void)
 static void
 ang_touch_clock_init(void)
 {
+	/* Ungate TOPCKGEN CLK_TOP_SPI_SEL (CLK_CFG_2 bit 31 PDN, update bit 11). */
+	ang_touch_write(g_touch.topck, 0x68u, 1u << 31);
+	ang_touch_write(g_touch.topck, 0x04u, 1u << 11);
+	ang_touch_delay_us(10);
+
+	/* Ungate INFRACFG CLK_IFR_SPI3 (bit 10 at 0xa8/0xac). */
 	uint32_t status = ang_touch_read(g_touch.infra, 0xacu);
 	if (status & (1u << 10)) {
 		ang_touch_write(g_touch.infra, 0xa8u, 1u << 10);
@@ -263,13 +274,16 @@ ang_touch_spi_reset(void)
 }
 
 static void
-ang_touch_spi_init(unsigned tick, unsigned sample)
+ang_touch_spi_init(unsigned tick, unsigned sample, bool mode3)
 {
 	uint32_t command = ang_touch_read(g_touch.spi, SPI_CMD);
 	command &= ~(CMD_CPHA | CMD_CPOL | CMD_CS_POL | CMD_RX_END |
 	    CMD_TX_END | CMD_RX_DMA | CMD_TX_DMA | CMD_DEASSERT |
 	    CMD_PAUSE_EN | CMD_SAMPLE);
 	command |= CMD_TXMSBF | CMD_RXMSBF | CMD_FIN_IE | CMD_PAU_IE;
+	if (mode3) {
+		command |= CMD_CPOL | CMD_CPHA;
+	}
 	if (sample != 0) {
 		command |= CMD_SAMPLE;
 	}
@@ -337,9 +351,11 @@ ang_touch_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 		uint32_t cfg1;
 		uint32_t status = 0;
 		unsigned elapsed;
+		bool more;
 		if (count > FIFO_MAX) {
 			count = FIFO_MAX;
 		}
+		more = (offset + count) < length;
 		cfg1 = ang_touch_read(g_touch.spi, SPI_CFG1);
 		cfg1 &= ~(0x03ff0000u | 0x0000ff00u);
 		cfg1 |= (count - 1u) << 16;
@@ -348,6 +364,11 @@ ang_touch_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 		__asm__ volatile("dsb sy" ::: "memory");
 		(void)ang_touch_read(g_touch.spi, SPI_STATUS0);
 		command = ang_touch_read(g_touch.spi, SPI_CMD);
+		if (more) {
+			command |= CMD_PAUSE_EN;
+		} else {
+			command &= ~CMD_PAUSE_EN;
+		}
 		ang_touch_write(g_touch.spi, SPI_CMD,
 		    command | (paused ? CMD_RESUME : CMD_ACT));
 		__asm__ volatile("dsb sy" ::: "memory");
@@ -363,7 +384,8 @@ ang_touch_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 		if ((status & (ST_FINISH | ST_PAUSE)) == 0) {
 			g_spi_length = length;
 			command = ang_touch_read(g_touch.spi, SPI_CMD);
-			ang_touch_write(g_touch.spi, SPI_CMD, command | CMD_PAUSE_EN);
+			ang_touch_write(g_touch.spi, SPI_CMD, command & ~CMD_PAUSE_EN);
+			ang_touch_spi_reset();
 			return -1;
 		}
 		paused = (status & ST_PAUSE) != 0;
@@ -371,7 +393,7 @@ ang_touch_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 		offset += count;
 	}
 	command = ang_touch_read(g_touch.spi, SPI_CMD);
-	ang_touch_write(g_touch.spi, SPI_CMD, command | CMD_PAUSE_EN);
+	ang_touch_write(g_touch.spi, SPI_CMD, command & ~CMD_PAUSE_EN);
 	ang_touch_delay_us(20);
 	return 0;
 }
@@ -553,23 +575,31 @@ ang_touch_config_for_base(uint32_t event_base)
 static int
 ang_touch_identify(uint8_t *id)
 {
-	if (ang_touch_engine_reset() != 0) {
-		printf("NVT TOUCH: controller engine reset failed\n");
-	}
-	for (unsigned sample = 0; sample < 2; sample++) {
-		for (unsigned tick = 0; tick < 8; tick++) {
-			ang_touch_spi_init(tick, sample);
-			g_touch.page = 0xffffffffu;
-			for (unsigned attempt = 0; attempt < 2; attempt++) {
-				int result = 0;
-				if (attempt != 0) {
-					result = ang_touch_bootloader_reset();
-				}
-				if (result == 0) {
-					result = ang_touch_read_abs(NVT_TRIM_ID_ADDR, id, 6);
-				}
-				if (result == 0 && ang_touch_pick_event_base(id) != 0) {
-					return 0;
+	/* Try SPI_MODE_3 first (matches Linux novatek-nt36525-spi.c), then SPI_MODE_0. */
+	for (unsigned m = 0; m < 2; m++) {
+		bool mode3 = (m == 0);
+		for (unsigned sample = 0; sample < 2; sample++) {
+			for (unsigned tick = 0; tick < 8; tick++) {
+				ang_touch_spi_init(tick, sample, mode3);
+				g_touch.page = 0xffffffffu;
+				(void)ang_touch_engine_reset();
+				for (unsigned attempt = 0; attempt < 2; attempt++) {
+					int result = 0;
+					if (attempt != 0) {
+						result = ang_touch_bootloader_reset();
+					}
+					if (result == 0) {
+						result = ang_touch_read_abs(NVT_TRIM_ID_ADDR, id, 6);
+					}
+					if (result == 0 && ang_touch_pick_event_base(id) != 0) {
+						g_touch.spi_mode3 = mode3;
+						g_touch.spi_tick = tick;
+						g_touch.spi_sample = sample;
+						printf("NVT TOUCH: trim ID %02x %02x %02x %02x %02x %02x (mode=%u tick=%u sample=%u)\n",
+						    id[0], id[1], id[2], id[3], id[4], id[5],
+						    mode3 ? 3u : 0u, tick, sample);
+						return 0;
+					}
 				}
 			}
 		}
@@ -837,7 +867,7 @@ ang_touch_download_firmware(const uint8_t *firmware, uint32_t firmware_size)
 				continue;
 			}
 		}
-		if (ang_touch_check_state(ST_INIT, 10) == 0 &&
+		if (ang_touch_check_state(ST_INIT, 25) == 0 &&
 		    (g_touch.cfg->hw_crc || ang_touch_check_firmware_checksum() == 0)) {
 			printf("NVT TOUCH: firmware download complete\n");
 			return 0;
@@ -865,14 +895,17 @@ ang_touch_read_firmware_info(void)
 		if (height >= 2 && height <= 8192) {
 			g_touch.abs_y = height - 1u;
 		}
+		printf("NVT TOUCH: fw_ver=%#x x_max=%u y_max=%u (abs %u x %u)\n",
+		    info[0], width, height, g_touch.abs_x, g_touch.abs_y);
+	} else {
+		printf("NVT TOUCH: fwinfo invalid (%02x %02x %02x %02x %02x %02x %02x %02x)\n",
+		    info[0], info[1], info[2], info[3], info[4], info[5], info[6], info[7]);
 	}
 }
 
 static int
 ang_touch_controller_start(void)
 {
-	uint8_t state_21c = 0;
-	uint8_t state_11a = 0;
 	uint8_t id[6] = {0};
 	uint32_t event_base;
 
@@ -881,44 +914,32 @@ ang_touch_controller_start(void)
 	}
 	ang_touch_clock_init();
 	ang_touch_pins_init();
-	ang_touch_spi_init(0, 0);
 	g_touch.page = 0xffffffffu;
 
-	if (ang_touch_read_abs(0x21c00u + EVT_RESET_DONE, &state_21c, 1) == 0 &&
-	    state_21c >= ST_INIT && state_21c <= ST_MAX) {
-		g_touch.cfg = &g_cfg_36672a;
-		printf("NVT TOUCH: existing firmware at event %#x\n",
-		    g_touch.cfg->event_base);
-	} else if (ang_touch_read_abs(0x11a00u + EVT_RESET_DONE, &state_11a, 1) == 0 &&
-	    state_11a >= ST_INIT && state_11a <= ST_MAX) {
-		g_touch.cfg = &g_cfg_36525;
-		printf("NVT TOUCH: existing firmware at event %#x\n",
-		    g_touch.cfg->event_base);
-	} else {
-		if (ang_touch_identify(id) != 0) {
-			printf("NVT TOUCH: no supported Novatek controller (spi=%#x status=%#x)\n",
-			    g_spi_cmd, g_spi_status);
-			return -1;
-		}
-		event_base = ang_touch_pick_event_base(id);
-		g_touch.cfg = ang_touch_config_for_base(event_base);
-		if (g_touch.cfg == NULL) {
-			printf("NVT TOUCH: unsupported event map %#x\n", event_base);
-			return -1;
-		}
-		printf("NVT TOUCH: identified event map %#x\n", event_base);
-#if NVT_TOUCH_HAS_FIRMWARE
-		printf("NVT TOUCH: uploading firmware (%u bytes)\n",
-		    (uint32_t)nt36525b_hlt_len);
-		if (ang_touch_download_firmware(nt36525b_hlt_bin,
-		    (uint32_t)nt36525b_hlt_len) != 0) {
-			return -1;
-		}
-#else
-		printf("NVT TOUCH: nt36525b_hlt.h missing; cannot download firmware\n");
+	if (ang_touch_identify(id) != 0) {
+		printf("NVT TOUCH: no supported Novatek controller (spi=%#x status=%#x)\n",
+		    g_spi_cmd, g_spi_status);
 		return -1;
-#endif
 	}
+	event_base = ang_touch_pick_event_base(id);
+	g_touch.cfg = ang_touch_config_for_base(event_base);
+	if (g_touch.cfg == NULL) {
+		printf("NVT TOUCH: unsupported event map %#x\n", event_base);
+		return -1;
+	}
+	printf("NVT TOUCH: identified event map %#x (hw_crc=%u)\n",
+	    event_base, g_touch.cfg->hw_crc ? 1u : 0u);
+#if NVT_TOUCH_HAS_FIRMWARE
+	printf("NVT TOUCH: uploading BOE DIJING firmware (%u bytes)\n",
+	    (uint32_t)nt36525b_djn_len);
+	if (ang_touch_download_firmware(nt36525b_djn_bin,
+	    (uint32_t)nt36525b_djn_len) != 0) {
+		return -1;
+	}
+#else
+	printf("NVT TOUCH: nt36525b_djn.h missing; cannot download firmware\n");
+	return -1;
+#endif
 
 	if (ang_touch_check_state(ST_REK_FINISH, 300) != 0) {
 		printf("NVT TOUCH: ReK did not finish; continuing\n");
@@ -926,6 +947,8 @@ ang_touch_controller_start(void)
 	ang_touch_read_firmware_info();
 	g_touch.active_mask = 0;
 	g_touch.consecutive_errors = 0;
+	g_touch.wdt_cnt = 0;
+	g_touch.page = 0xffffffffu;
 	return 0;
 }
 
@@ -948,6 +971,25 @@ ang_touch_read_report(void)
 	uint32_t seen = 0;
 	if (ang_touch_read_abs(g_touch.cfg->event_base, data, sizeof(data)) != 0) {
 		return -1;
+	}
+	/* WDT / ESD reset detection (matches Linux novatek-nt36525-spi.c) */
+	{
+		unsigned wdt_match = 0;
+		for (unsigned k = 0; k < 6; k++) {
+			if (data[k] == 0xfdu || data[k] == 0xfeu) {
+				wdt_match++;
+			}
+		}
+		if (wdt_match == 6) {
+			if (++g_touch.wdt_cnt > 5) {
+				printf("NVT TOUCH: WDT/ESD reset (%02x %02x), reloading firmware\n",
+				    data[0], data[1]);
+				g_touch.wdt_cnt = 0;
+				return -2;
+			}
+			return 0;
+		}
+		g_touch.wdt_cnt = 0;
 	}
 	for (unsigned i = 0; i < TOUCH_FINGERS; i++) {
 		uint32_t offset = 6u * i;
@@ -983,6 +1025,11 @@ ang_touch_read_report(void)
 		}
 		seen |= 1u << finger;
 		if ((g_touch.active_mask & (1u << finger)) == 0) {
+			if (g_touch.logged_touches < 8) {
+				printf("NVT TOUCH: down f=%u raw=(%u,%u) norm=(%u,%u)\n",
+				    finger, x, y, nx, ny);
+				g_touch.logged_touches++;
+			}
 			hakios_touch_post(HAKIOS_TOUCH_DOWN, finger, nx, ny);
 			g_touch.last_x[finger] = nx;
 			g_touch.last_y[finger] = ny;
@@ -1014,7 +1061,14 @@ ang_touch_thread(void *argument, wait_result_t result)
 			continue;
 		}
 		while (g_touch.cfg != NULL) {
-			if (ang_touch_read_report() != 0) {
+			int r = ang_touch_read_report();
+			if (r == -2) {
+				ang_touch_release_all();
+				g_touch.cfg = NULL;
+				g_touch.page = 0xffffffffu;
+				break;
+			}
+			if (r != 0) {
 				g_touch.consecutive_errors++;
 				if (g_touch.consecutive_errors == 1 ||
 				    (g_touch.consecutive_errors % 4u) == 0) {

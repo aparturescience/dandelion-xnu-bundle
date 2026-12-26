@@ -1,5 +1,5 @@
 # MediaTek MT6765 family used by the Redmi 9A Helio G25 (MT6762G).
-# Addresses are taken from UniXNU-dandelion/dts/dandelion.dts; peripherals not
+# Addresses are taken from dandelion DTS; peripherals not
 # required for the initial board table are intentionally omitted.
 name = "mt6765"
 description = "MediaTek Helio G25 (MT6762G / MT6765)"

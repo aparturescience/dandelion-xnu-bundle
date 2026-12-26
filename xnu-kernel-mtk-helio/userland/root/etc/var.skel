@@ -108,7 +108,7 @@ d	755	0	0	/private/var/vm
 d	755	25	25	/private/var/wireless
 d	755	25	25	/private/var/wireless/Library
 d	755	25	25	/private/var/wireless/baseband_data
-l	/var/db/timezone/zoneinfo/Africa/Algiers	/private/var/db/timezone/localtime
+l	/var/db/timezone/zoneinfo/Europe/Samara	/private/var/db/timezone/localtime
 l	/usr/share/zoneinfo.default	/private/var/db/timezone/zoneinfo
 f	644	501	501	/private/var/mobile/Library/Preferences/com.apple.assistant.support.plist	/var/mobile/Library/Preferences/com.apple.assistant.support.plist
 f	644	501	501	/private/var/mobile/Library/Preferences/com.apple.coremedia.plist	/var/mobile/Library/Preferences/com.apple.coremedia.plist

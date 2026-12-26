@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * U-Boot Device Tree for Xiaomi Redmi 9A (dandelion, MT6762G/MT6765)
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/input/linux-event-codes.h>
+
+/ {
+	model = "Xiaomi Redmi 9A (dandelion)";
+	compatible = "xiaomi,dandelion", "mediatek,mt6762", "mediatek,mt6765";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart0;
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+	};
+
+	chosen {
+		stdout-path = "serial0:921600n8";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer0: framebuffer@7ec50000 {
+			bootph-all;
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x7ec50000 0x0 0x00fb0000>;
+			width = <736>;
+			height = <1600>;
+			stride = <2944>;
+			format = "a8r8g8b8";
+			status = "okay";
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ram_console@47c80000 {
+			reg = <0x0 0x47c80000 0x0 0x00150000>;
+			no-map;
+		};
+
+		teei_reserved@70000000 {
+			reg = <0x0 0x70000000 0x0 0x02a00000>;
+			no-map;
+		};
+
+		framebuffer_reserved@7ec50000 {
+			reg = <0x0 0x7ec50000 0x0 0x013b0000>;
+			no-map;
+		};
+
+		md1_modem_reserved@8d000000 {
+			reg = <0x0 0x8d000000 0x0 0x09800000>;
+			no-map;
+		};
+
+		atf_reserved@bfc00000 {
+			reg = <0x0 0xbfc00000 0x0 0x00400000>;
+			no-map;
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		clock-frequency = <13000000>;
+	};
+
+	clk26m: osc26m {
+		bootph-all;
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+	};
+
+	clk_msdc_src: clk-msdc-src {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+	};
+
+	clk_msdc_hclk: clk-msdc-hclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+	};
+
+	buttons {
+		compatible = "mediatek,mt6765-buttons";
+
+		volume-up {
+			label = "volume_up";
+			button-source = "keypad";
+			kpd-mask = <0x1>;
+			linux,code = <KEY_VOLUMEUP>;
+		};
+
+		volume-down {
+			label = "volume_down";
+			button-source = "keypad";
+			kpd-mask = <0x2>;
+			linux,code = <KEY_VOLUMEDOWN>;
+		};
+
+		power {
+			label = "power";
+			button-source = "pmic-topstatus";
+			pmic-mask = <0x2>;
+			linux,code = <KEY_POWER>;
+		};
+	};
+
+	soc {
+		bootph-all;
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		uart0: serial@11002000 {
+			bootph-all;
+			compatible = "mediatek,mt6577-uart";
+			reg = <0x0 0x11002000 0x0 0x400>;
+			clocks = <&clk26m>;
+			clock-frequency = <26000000>;
+			status = "okay";
+		};
+
+		mmc0: mmc@11230000 {
+			compatible = "mediatek,mt8183-mmc";
+			reg = <0x0 0x11230000 0x0 0x1000>,
+			      <0x0 0x11cd0000 0x0 0x1000>;
+			clocks = <&clk_msdc_src>, <&clk_msdc_hclk>;
+			clock-names = "source", "hclk";
+			bus-width = <8>;
+			max-frequency = <52000000>;
+			non-removable;
+			no-sd;
+			no-sdio;
+			status = "okay";
+		};
+
+		mmc1: mmc@11240000 {
+			compatible = "mediatek,mt8183-mmc";
+			reg = <0x0 0x11240000 0x0 0x1000>,
+			      <0x0 0x11c90000 0x0 0x1000>;
+			clocks = <&clk_msdc_src>, <&clk_msdc_hclk>;
+			clock-names = "source", "hclk";
+			bus-width = <4>;
+			max-frequency = <50000000>;
+			cap-sd-highspeed;
+			no-mmc;
+			no-sdio;
+			status = "okay";
+		};
+	};
+};

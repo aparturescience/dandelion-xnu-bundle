@@ -128,7 +128,7 @@ SILEO_BIN="chmod cp mkdir mv rm"
 # (libhakios-tweaks is the tweak loader of the package manager's prefix, src/inject_tweaks.c: in
 # SpringBoard the library above opens it, here it is named for the programs that have no library of
 # ours -- Settings, where a tweak's own pane belongs. Add a program's name to have tweaks in it.)
-INJECT=${INJECT-"/hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system com.apple.WebKit.GPU
+INJECT=${INJECT-"/hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system com.apple.WebKit.GPU lsd
 /hakios/lib/libhakios-sb.dylib SpringBoard
 /hakios/lib/libhakios-media.dylib mediaserverd
 /hakios/lib/libhakios-app.dylib Sileo
@@ -275,6 +275,28 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 		$DYN -bundle -framework CoreFoundation -o obj/HakiosAudio src/audio_plugin.c
 		# a program's output into the log (rc.launchd.aks and the job lists run programs under it): every image has it
 		$DYN -o obj/tolog src/tolog.c
+		if [ -f src/pvr_vk_test.c ] && [ -d /home/userxd/redmi-main/HakiOS/mesa-pvr/src/include ]; then
+			$DYN -I/home/userxd/redmi-main/HakiOS/mesa-pvr/src/include -o obj/pvr_vk_test src/pvr_vk_test.c
+		fi
+		ZINK_DIR=/home/userxd/redmi-main/HakiOS/mesa-pvr/build-zink
+		MESA_INC=/home/userxd/redmi-main/HakiOS/mesa-pvr/src/include
+		GLXML=/home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/mesa/glapi/glapi/registry/gl.xml
+		if [ -f src/gl_egl_zink.c ] && [ -f "$ZINK_DIR/src/egl/libEGL.1.dylib" ] && [ -f "$ZINK_DIR/src/mesa/glapi/es2api/libGLESv2.2.dylib" ]; then
+			cp "$ZINK_DIR/src/gallium/targets/dri/libgallium-26.3.2.dylib" obj/libgallium-26.3.2.dylib
+			cp "$ZINK_DIR/src/egl/libEGL.1.dylib" obj/libEGL.1.dylib
+			cp "$ZINK_DIR/src/mesa/glapi/es2api/libGLESv2.2.dylib" obj/libGLESv2.2.dylib
+			strip -x obj/libgallium-26.3.2.dylib obj/libEGL.1.dylib obj/libGLESv2.2.dylib 2>/dev/null || true
+			install_name_tool -id /hakios/lib/libgallium-26.3.2.dylib obj/libgallium-26.3.2.dylib
+			install_name_tool -id /hakios/lib/libEGL.1.dylib -change @rpath/libgallium-26.3.2.dylib /hakios/lib/libgallium-26.3.2.dylib obj/libEGL.1.dylib
+			install_name_tool -id /hakios/lib/libGLESv2.2.dylib -change @rpath/libgallium-26.3.2.dylib /hakios/lib/libgallium-26.3.2.dylib obj/libGLESv2.2.dylib
+			nm -gU obj/libGLESv2.2.dylib | awk '$3 ~ /^_gl/{sub(/^_/, "", $3); print $3}' > obj/zink-exported-gl.txt
+			./mkeagl.py src/eagl_slots.txt "$GLXML" obj/zink-exported-gl.txt src/eagl.c > obj/eagl_gen.h
+			$DYN -dynamiclib -install_name /hakios/lib/libhakios-gl.dylib -Iobj -I"$MESA_INC" \
+				-framework CoreFoundation -framework IOKit -framework IOSurface -lobjc \
+				obj/libEGL.1.dylib obj/libGLESv2.2.dylib \
+				-o obj/libhakios-gl.dylib src/eagl.c src/gl_egl_zink.c
+			$DYN -I"$MESA_INC" obj/libEGL.1.dylib obj/libGLESv2.2.dylib -o obj/zink_gl_test src/zink_gl_test.c
+		fi
 		if [ -n "$GL" ]; then
 			# the OpenGL ES library, and the table of functions that hands CoreAnimation's calls to it
 			# (Mesa says beside the library what it was built from: one from other patches is built again)
@@ -317,6 +339,8 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 	[ -f obj/camera_test ] && cp obj/camera_test root/bin/
 	[ -f obj/camera_avtest ] && cp obj/camera_avtest root/bin/
 	[ -f obj/record_test ] && cp obj/record_test root/bin/
+	[ -f obj/pvr_vk_test ] && cp obj/pvr_vk_test root/bin/
+	[ -f obj/zink_gl_test ] && cp obj/zink_gl_test root/bin/
 	for f in $EXTRA; do cp "$f" root/bin/; done
 	# /dev and /private/var exist so that this image can also be the root on its own:
 	# devfs is mounted on /dev, and init puts a ramfs on /private/var
@@ -338,6 +362,14 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 	[ -f obj/libhakios-tweaks.dylib ] && cp obj/libhakios-tweaks.dylib root/lib/
 	[ -f obj/libhakios.mad.dylib ] && cp obj/libhakios.mad.dylib root/lib/     # Apple ID (APPLEID=1)
 	[ -f obj/libhakios.kc.dylib ] && cp obj/libhakios.kc.dylib root/lib/
+	if [ -f /home/userxd/redmi-main/HakiOS/mesa-pvr/build-vk/src/imagination/vulkan/libvulkan_powervr_mesa.dylib ]; then
+		cp /home/userxd/redmi-main/HakiOS/mesa-pvr/build-vk/src/imagination/vulkan/libvulkan_powervr_mesa.dylib root/lib/libvulkan_powervr_mesa.dylib
+		strip -x root/lib/libvulkan_powervr_mesa.dylib 2>/dev/null || true
+		install_name_tool -id /hakios/lib/libvulkan_powervr_mesa.dylib root/lib/libvulkan_powervr_mesa.dylib 2>/dev/null || true
+	fi
+	for zlib in libgallium-26.3.2.dylib libEGL.1.dylib libGLESv2.2.dylib libhakios-gl.dylib; do
+		[ -f "obj/$zlib" ] && cp "obj/$zlib" root/lib/
+	done
 	if [ -f obj/HakiosAudio ]; then
 		mkdir -p root/lib/HakiosAudio.driver
 		cp obj/HakiosAudio root/lib/HakiosAudio.driver/

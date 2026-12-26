@@ -1,77 +1,56 @@
-# ios-dandelion
+# dandelion-xnu-bundle
 
-**Apple's iOS 16 running on a Redmi 9A.**
+**Apple's iOS 16.5 running on a Xiaomi Redmi 9A (`dandelion`) with bare-metal U-Boot boot and PowerVR GE8320 GPU acceleration.**
 
-This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Xiaomi Redmi 9A (`dandelion`, MediaTek Helio G25 / MT6762G / MT6765). On top of it runs the **unmodified iOS 16.5 (20F66) userland of the iPhone X**: launchd, the system daemons, backboardd, SpringBoard and the stock apps.
+This project ports Apple's open-source XNU kernel (`xnu-8796`, iOS 16 generation) to the Xiaomi Redmi 9A (`dandelion`, MediaTek Helio G25 / MT6762G / MT6765). On top of it runs the **iOS 16.5 (20F66) userland**: launchd, system daemons, backboardd, SpringBoard, and stock apps.
 
-As of **2026-12-21** the kernel boots to the **iOS home screen** (the first boot takes about 24 minutes on the Apple logo). The touchscreen and hardware buttons work. Rendering runs entirely on the CPU; there is no GPU driver.
-
-This repository is a self-contained build bundle for the port: the kernel overlay and patches, the assembled XNU tree data, the iPhoneOS 16.5 SDK and Linux cctools, the dandelion board package, prebuilt boot/ESP images, and scripts to build the kernel, repack the ESP and read the phone's kernel log.
-
-> Experimental bring-up, not a usable phone OS. Many things are missing or stubbed (see below), and Apple's security model is mostly switched off. It installs into the `userdata` partition and so **erases Android's user data**. `setup.sh` also writes `boot`, the first 64 MiB of `esp`, and the GPT (adding `esp` and `xnulog`).
+**UniXNU / Mu-Silicium UEFI has been removed.** This repository now uses the standalone **HakiOS-only U-Boot + bare-metal shim** boot stack (`u-boot/`, `shim/`, `dtb/`, `tools/`, `scripts/`, `build_all.sh`) and includes the **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) GPU driver** (`HakiosPVR`, `mtk_gpu.c`, `mesa-pvr/`).
 
 ## What works
 
 | Area | State |
 | --- | --- |
-| Boot | Stock Redmi 9A bootloader/LK → `boot` partition (`boot-uefi.img`: Mu-Silicium UEFI + UniXNU) → XNU loaded from the FAT image in the first 64 MiB of `esp`. The kernel is never written raw to `boot` |
-| CPU | All 8 Cortex-A53 cores via PSCI (`cpus=8`), 16K pages, GICv3 interrupts, 13 MHz arch timer, MT6357 cpufreq (`mtk_cpufreq=2`) |
-| Memory | 2 GB RAM (640 MB Useable) |
-| Storage | eMMC host (MSDC0); the iOS root is a read-only APFS image (`system.apfs`) at the start of `userdata`; the small embedded `root.apfs` is `/dev/md1`, mounted on `/hakios` |
-| iOS userland | Real iPhone X iOS 16.5 (20F66) root filesystem, OS/App cryptexes and dyld shared cache; launchd and the system daemons run |
-| Display | Software framebuffer with zero-copy OVL0 scanout (`fb_zero=1`, `fbscale=2`, `fb_filter=0`, `fb_threads=4`) on the 720×1600 panel; CoreAnimation renders in software |
-| GUI | backboardd, SpringBoard, lock screen and home screen |
-| Touch | Novatek NT36525B on SPI3 with HELITAI panel firmware embedded in the kernel; delivered as HID digitizer events |
-| Buttons | MT6357 top-status power/home keys and keypad-matrix volume keys |
-| Kernel log | Persistent 10 MiB `xnulog` partition on eMMC; survives reboot and is read from recovery |
-| Device identity | iPhone X iOS 16.5 userland; the phone currently reports itself as an iPod |
+| Boot | Stock Redmi 9A LK → `u-boot/prebuilt/boot-uboot-hakios.img` → bare-metal `shim/` → `/cache/hakios/dandelion.payload` (`XNU` + `ADT` + `DTB`). **No UniXNU, no UEFI.** |
+| CPU | `cpus=4` (`4×1898 MHz` @ `1200 mV` via `mtk_cpufreq=3`; cluster 1 cores 4–7 are hardware-locked at `919 MHz` on MT6762G, so `cpus=4` gives `1.84×` faster UI pacing) |
+| Memory | **~1.66 GiB (`1632 MB`) usable RAM** (out of 2 GiB), 16K pages, `vm_compressor=2` |
+| GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` + Mesa 26.3.2 Vulkan + Zink (`mesa-pvr/`). Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=0`) with async display-fence pipelining, per-point timeline syncobj ring, GPU retirement fences on BO/RT pools, `GPU_UNCACHED` pooling, and fence-aware `kPvrVmUnmap` |
+| Storage | eMMC host (MSDC0); read-only APFS root (`system.apfs`) on `xnusys`; embedded `root.apfs` on `/dev/md1` mounted at `/hakios`; persistent `/private/var` via `var_store=1` |
+| Touch | Novatek NT36525B on SPI3 (HELITAI and BOE Dijing panel firmware support: `nt36525b_hlt.h`, `nt36525b_djn.h`) |
+| Buttons | MT6357 power/home keys and keypad-matrix volume keys |
+| Kernel log | Persistent 10 MiB `xnulog` partition on eMMC; read from OrangeFox Recovery |
+| Device identity | `iPhone10,3` / `D22AP` ADT identity (Home bar & gesture edge layout) |
 
-## What does not work (yet)
-
-- **GPU:** the PowerVR GE8320 is not started; there is no GPU driver. Everything is drawn by the CPU.
-- **No Wi-Fi, Bluetooth, cellular/modem, audio, camera, sensors or SEP.** Those parts are not in this port; daemons for them may start and fail.
-- **Read-only root:** the APFS image on `userdata` is read-only. The only eMMC writes the kernel makes are the kernel log in `xnulog`.
-- **Few apps:** the image has only what is on the system volume. There is no App Store and no Apple ID.
-- **Device identity:** the phone currently identifies itself as an iPod instead of an iPhone X (`iPhone10,3`). The iPhone X system image still boots and runs.
-- **Slow first boot:** about 24 minutes on the Apple logo.
-- **Security is off:** permissive code signing (AMFI) and sandbox policies, a stub AppleKeyStore, and no data protection. Do not put anything personal on it.
-
-## How it boots
+## Boot flow
 
 ```
 LK (stock Redmi 9A bootloader, unlocked)
-  -> boot partition: boot-uefi.img (Mu-Silicium UEFI + UniXNU)
-     -> FAT filesystem in the first 64 MiB of the GPT partition esp
-        -> EFI/UniXNU/unixnu.toml
-        -> EFI/UniXNU/Payloads/kernel.macho + kernel.macho.adt
-           -> XNU -> eMMC (MSDC0) -> read-only APFS root at the start of userdata (system.apfs)
-              -> embedded root.apfs as /dev/md1, mounted at /hakios
-              -> dyld + shared cache -> launchd -> daemons -> backboardd + SpringBoard
+  -> boot partition: u-boot/prebuilt/boot-uboot-hakios.img
+     -> bare-metal shim (shim/) loads /cache/hakios/dandelion.payload
+        -> XNU (mach.development.mt6765) + ADT + DTB
+           -> eMMC (MSDC0) -> APFS root (xnusys) + var_store
+              -> embedded root.apfs (/dev/md1 -> /hakios) with Mesa PowerVR + Zink
+              -> launchd -> backboardd + SpringBoard (GPU-accelerated)
 ```
 
-The eMMC layout used by the port:
+> Note: Proprietary PowerVR firmware (`rogue_22.87.104.18_v1.fw`) and iOS system images (`system.apfs`) are NOT committed to this repository (see `.gitignore`).
 
-| GPT name | Size | Use |
-| --- | --- | --- |
-| `boot` | 64 MiB | `boot-uefi.img` (Mu-Silicium UEFI + UniXNU) |
-| `esp` | 4608 MiB (EFI System) | first 64 MiB is the FAT image; the tail holds `xnulog` |
-| `xnulog` | 10 MiB | eMMC kernel log ring |
-| `userdata` | about 12.7 GiB | start holds `system.apfs`; Android data is overwritten |
-
-The kernel draws its console into the framebuffer and keeps a persistent log ring in the `xnulog` partition, so you can read a boot without a serial cable. See [Read the kernel log](#read-the-kernel-log) below.
-
-The tested boot arguments are in `xnu-kernel-mtk-helio/prebuilt/unixnu.toml`. The less obvious ones:
+## Key boot-args (`build_all.sh`)
 
 | Boot-arg | Effect |
 | --- | --- |
-| `emmc_root=1 emmc_partition=userdata` | Root on the eMMC `userdata` partition, read-only |
-| `cpus=8` | Start all eight Cortex-A53 cores; keep this |
-| `fb_zero=1` | Zero-copy scanout: OVL0 layer 0 reads full-screen surfaces directly instead of copying them to the boot framebuffer |
-| `fbscale=2 fb_filter=0 fb_threads=4` | Software framebuffer scaling, filter and thread count |
-| `mtk_cpufreq=2` | Raise CPU clocks through the MT6357 (not `cpufreq=`, which is the Qualcomm port's) |
-| `hakios_board=dandelion` | Name the board when UEFI does not pass `/chosen/darwin-board` |
+| `cpus=4` | Run on the 4 fast `1898 MHz` cores (avoids `919 MHz` cluster 1 jitter) |
+| `mtk_cpufreq=3` | Raise cluster 0 PLL to `1898 MHz` @ `1200 mV` |
+| `mtk_gpu=3` | Enable PowerVR GE8320 @ `650 MHz` |
+| `fb_zero=1 fb_beat=0` | Zero-copy `OVL0` direct scanout with immediate async fence flip |
+| `var_store=1` | Persistent `/private/var` archive store on eMMC |
+| `emmc_root=1 emmc_partition=xnusys` | Boot APFS root from `xnusys` partition |
 
-Keep `cpus=8`, `fb_zero=1`, and `emmc_root=1 emmc_partition=userdata` beside `rd=md0`. Do not use `fbfit=3` with `fbscale=1`: that combination produced a black screen.
+## Repository layout
+
+- `xnu-kernel-mtk-helio/kernel/` — XNU overlay (`HakiosPVR.cpp`, `mtk_gpu.c`, `mtk_emmc.c`, `mtk_touch_nvt.c`, `nt36525b_djn.h`, `MiniIOMobileFramebuffer.cpp`, ...) and patches (`0001..0008`)
+- `xnu-kernel-mtk-helio/userland/` — HakiOS userland sources (`eagl.c`, `init.c`, `inject.c`, `gl_egl_zink.c`, `pvr_vk_test.c`, ...)
+- `mesa-pvr/` — reproducible Mesa 26.3.2 PowerVR + Zink patchset, `hakios-drm` IOKit shim, and `cross-ios.ini`
+- `u-boot/`, `shim/`, `dtb/`, `tools/`, `scripts/`, `build_all.sh` — standalone bare-metal HakiOS U-Boot + shim payload builder (replaces UniXNU)
 
 ## How to do it yourself
 

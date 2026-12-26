@@ -1424,7 +1424,7 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
  */
 #define EDGE_SIDE       (16.0 / 375)
 #define EDGE_TOP        (16.0 / 812)
-#define EDGE_BOTTOM     (34.0 / 812)    /* the strip below the applications' content, where the home bar is */
+#define EDGE_BOTTOM     (52.0 / 812)    /* generous strip for home bar swipe-up even with fb_zero 12px crop */
 
 static struct {
 	bool touching, edge;
@@ -1800,6 +1800,81 @@ container_manager_fixes(void)
 	say("hakios: container manager: no personas\n");
 }
 
+/* ---- lsd ------------------------------------------------------------------------------------------ */
+/*
+ * Without mobile.installd running, LaunchServices' MobileInstallation sync reports
+ * PartialResultsReturned = YES and sets bit 1 (incomplete seed: 0x0f000003) in
+ * com.apple.LaunchServices-4035-v2.csstore. On the next boot with var_store=1, lsd restores the
+ * database, sees bit 1 set in _LSDatabaseIsSeeded (0x181c12cb4), discards it and rebuilds from
+ * scratch for ~18 minutes every single boot.
+ *
+ * Hook -[LSDatabaseBuilder setSeedingComplete:] to always pass YES, and after
+ * -[LSDatabaseBuilder createAndSeedLocalDatabase:] finishes seeding, ensure setSeedingComplete:YES
+ * is called so bit 1 is cleared and written out with a valid CSStore checksum. Also mark the
+ * CoreServices HRN/activation check flags cached so lsd does not hammer missing mobileactivationd.
+ */
+static IMP lsd_set_seeding_complete_original;
+static IMP lsd_create_and_seed_original;
+
+static void
+lsd_set_seeding_complete(id self, SEL selector, BOOL complete)
+{
+	if (!complete) {
+		say("hakios: lsd: setSeedingComplete:NO -> forcing YES so var_store reuses csstore\n");
+	}
+	((void (*)(id, SEL, BOOL))lsd_set_seeding_complete_original)(self, selector, YES);
+}
+
+static void
+lsd_create_and_seed(id self, SEL selector, BOOL *didSeed)
+{
+	BOOL localDidSeed = NO;
+	BOOL *outDidSeed = didSeed != NULL ? didSeed : &localDidSeed;
+
+	((void (*)(id, SEL, BOOL *))lsd_create_and_seed_original)(self, selector, outDidSeed);
+	if (*outDidSeed) {
+		say("hakios: lsd: createAndSeedLocalDatabase started async seed (setSeedingComplete hook will finalize)\n");
+	} else {
+		say("hakios: lsd: reused persisted LaunchServices csstore (no rebuild needed!)\n");
+	}
+}
+
+static void
+lsd_fixes(void)
+{
+	Class cls = objc_getClass("LSDatabaseBuilder");
+	Method m_set = cls ? class_getInstanceMethod(cls, sel_registerName("setSeedingComplete:")) : NULL;
+	Method m_seed = cls ? class_getInstanceMethod(cls, sel_registerName("createAndSeedLocalDatabase:")) : NULL;
+	IMP imp_set = m_set ? method_getImplementation(m_set) : NULL;
+	IMP imp_seed = m_seed ? method_getImplementation(m_seed) : NULL;
+
+	if (imp_set != NULL && (uintptr_t)imp_set == 0x181c8b4d8UL + slide) {
+		lsd_set_seeding_complete_original = imp_set;
+		method_setImplementation(m_set, (IMP)lsd_set_seeding_complete);
+		say("hakios: lsd: hooked -[LSDatabaseBuilder setSeedingComplete:]\n");
+	} else {
+		say("hakios: lsd: -[LSDatabaseBuilder setSeedingComplete:]: found %#lx, expected 0x181c8b4d8; left alone\n",
+		    imp_set ? (uintptr_t)imp_set - slide : 0);
+	}
+
+	if (imp_seed != NULL && (uintptr_t)imp_seed == 0x181c8af3cUL + slide) {
+		lsd_create_and_seed_original = imp_seed;
+		method_setImplementation(m_seed, (IMP)lsd_create_and_seed);
+		say("hakios: lsd: hooked -[LSDatabaseBuilder createAndSeedLocalDatabase:]\n");
+	} else {
+		say("hakios: lsd: -[LSDatabaseBuilder createAndSeedLocalDatabase:]: found %#lx, expected 0x181c8af3c; left alone\n",
+		    imp_seed ? (uintptr_t)imp_seed - slide : 0);
+	}
+
+	/* CoreServices HRN/activation check (0x181c228b0): mark checked so lsd skips MAECopyActivationRecordWithError */
+	if (*(const uint32_t *)(0x181c2291cUL + slide) == 0x39645268u &&
+	    *(const uint32_t *)(0x181c22970UL + slide) == 0x39645ae8u) {
+		*(uint8_t *)(0x1dcf14914UL + slide) = 1;
+		*(uint8_t *)(0x1dcf14916UL + slide) = 1;
+		say("hakios: lsd: cached HRN/activation check (skipping missing mobileactivationd)\n");
+	}
+}
+
 /* ---------------------------------------------------------------------------------------------- */
 
 /*
@@ -1843,6 +1918,9 @@ opengl_es(void)
 		if (gpu == 0) {
 			/* the first phone's Mali, kept by the kernel with boot-arg mali=1 (iokit/Kernel/HakiosMali.cpp) */
 			gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosMali"));
+		}
+		if (gpu == 0) {
+			gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosPVR"));
 		}
 		wanted = gpu != 0;
 		if (gpu != 0) {
@@ -3120,6 +3198,8 @@ hakios_init(void)
 		orientation_start();
 	} else if (strncmp(name, "containermanagerd", 17) == 0) {
 		container_manager_fixes();
+	} else if (strcmp(name, "lsd") == 0) {
+		lsd_fixes();
 	} else if (strcmp(name, "bluetoothd") == 0) {
 		char line[80];
 

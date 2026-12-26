@@ -1,0 +1,1283 @@
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/meson.build /home/userxd/redmi-main/HakiOS/mesa-pvr/src/meson.build
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/meson.build	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/meson.build	2026-12-25 12:27:44.905385826 +0400
+@@ -814,7 +814,14 @@
+ else
+   # We should prevent libdrm from being available when the target doesn't have it to avoid transitive
+   # dependencies (such as vk-runtime) linking to it
+-  dep_libdrm = null_dep
++  if host_machine.system() == 'darwin' and with_imagination_vk
++    dep_libdrm = declare_dependency(
++      include_directories : include_directories('src/hakios-drm'),
++      link_args : ['-framework', 'IOKit', '-framework', 'CoreFoundation'],
++    )
++  else
++    dep_libdrm = null_dep
++  endif
+ endif
+ if dep_libdrm.found()
+   pre_args += '-DHAVE_LIBDRM'
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/egl/drivers/dri2/egl_dri2.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/egl/drivers/dri2/egl_dri2.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/egl/drivers/dri2/egl_dri2.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/egl/drivers/dri2/egl_dri2.c	2026-12-25 19:28:47.826194355 +0400
+@@ -40,7 +40,13 @@
+ #include <c11/threads.h>
+ #ifdef HAVE_LIBDRM
+ #include <xf86drm.h>
++#endif
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
+ #include "drm-uapi/drm_fourcc.h"
++#ifndef DRM_PRIME_CAP_IMPORT
++#define DRM_PRIME_CAP_IMPORT 0x1
++#define DRM_PRIME_CAP_EXPORT 0x2
++#endif
+ #endif
+ #include <GL/gl.h>
+ #include "mesa_interface.h"
+@@ -641,7 +647,7 @@
+    struct pipe_screen *pscreen = screen->base.screen;
+    unsigned int api_mask = screen->api_mask;
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
+    unsigned caps = pscreen->caps.dmabuf;
+    dri2_dpy->has_dmabuf_import = (caps & DRM_PRIME_CAP_IMPORT) > 0;
+    dri2_dpy->has_dmabuf_export = (caps & DRM_PRIME_CAP_EXPORT) > 0;
+@@ -729,7 +735,7 @@
+ 
+    disp->Extensions.KHR_reusable_sync = EGL_TRUE;
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
+    if (pscreen->caps.dmabuf & DRM_PRIME_CAP_EXPORT)
+       disp->Extensions.MESA_image_dma_buf_export = true;
+ 
+@@ -2094,7 +2100,7 @@
+    return ret;
+ }
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
+ static EGLBoolean
+ dri2_check_dma_buf_attribs(const _EGLImageAttribs *attrs)
+ {
+@@ -2645,7 +2651,7 @@
+                                            attr_list);
+    case EGL_GL_RENDERBUFFER_KHR:
+       return dri2_create_image_khr_renderbuffer(disp, ctx, buffer, attr_list);
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
+    case EGL_LINUX_DMA_BUF_EXT:
+       return dri2_create_image_dma_buf(disp, ctx, buffer, attr_list);
+ #endif
+@@ -3192,7 +3198,7 @@
+    .QueryDriverName = dri2_query_driver_name,
+    .QueryDriverConfig = dri2_query_driver_config,
+    .QueryDeviceInfo = dri2_query_device_info,
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
+    .ExportDMABUFImageQueryMESA = dri2_export_dma_buf_image_query_mesa,
+    .ExportDMABUFImageMESA = dri2_export_dma_buf_image_mesa,
+    .QueryDmaBufFormatsEXT = dri2_query_dma_buf_formats,
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/egl/drivers/dri2/platform_surfaceless.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/egl/drivers/dri2/platform_surfaceless.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/egl/drivers/dri2/platform_surfaceless.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/egl/drivers/dri2/platform_surfaceless.c	2026-12-25 13:42:17.565011551 +0400
+@@ -389,8 +389,8 @@
+     */
+    driver_loaded = surfaceless_probe_device(disp, disp->Options.ForceSoftware,
+                                             disp->Options.Zink);
+-   if (!driver_loaded && disp->Options.ForceSoftware) {
+-      _eglLog(_EGL_DEBUG, "Falling back to surfaceless swrast without DRM.");
++   if (!driver_loaded && (disp->Options.ForceSoftware || disp->Options.Zink)) {
++      _eglLog(_EGL_DEBUG, "Falling back to surfaceless swrast/zink without DRM.");
+       driver_loaded = surfaceless_probe_device_sw(disp);
+    }
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/meson.build /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/meson.build
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/meson.build	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/meson.build	2026-12-25 13:32:29.866954348 +0400
+@@ -77,10 +77,9 @@
+     endif
+     inc_zink_vk += include_directories(moltenvk_includes)
+   else
+-    error('moltenvk-dir is required but not set.')
++    # HakiOS iOS: Zink loads libvulkan_powervr_mesa.dylib directly without MoltenVK.
+   endif
+ 
+-  zink_c_args += ['-x','objective-c'] # Put compiler into objective-C mode to allow for MacOS types, like IOSurface and CAMetalLayer
+   zink_c_args += ['-iframework' , 'Foundation']
+ 
+   # zink dlopen()s the Vulkan loader (libvulkan.1.dylib) via a bare
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_batch.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_batch.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_batch.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_batch.c	2026-12-26 11:51:43.438705320 +0400
+@@ -775,6 +775,8 @@
+    }
+ 
+    VkResult result;
++   struct timespec bt0, bt1, bt2;
++   clock_gettime(CLOCK_MONOTONIC, &bt0);
+    if (bs->has_work) {
+       VRAM_ALLOC_LOOP(result,
+          VKSCR(EndCommandBuffer)(bs->cmdbuf),
+@@ -816,6 +818,7 @@
+       );
+    }
+ 
++   clock_gettime(CLOCK_MONOTONIC, &bt1);
+    simple_mtx_lock(screen->queue_lock);
+    VRAM_ALLOC_LOOP(result,
+       VKSCR(QueueSubmit)(screen->queue, num_si, submit, VK_NULL_HANDLE),
+@@ -825,6 +828,23 @@
+       }
+    );
+    simple_mtx_unlock(screen->queue_lock);
++   clock_gettime(CLOCK_MONOTONIC, &bt2);
++   {
++      static uint64_t g_zb_cnt, g_zb_end, g_zb_qsub;
++      int64_t de = (int64_t)(bt1.tv_sec - bt0.tv_sec) * 1000000LL + (int64_t)(bt1.tv_nsec - bt0.tv_nsec) / 1000LL;
++      int64_t dq = (int64_t)(bt2.tv_sec - bt1.tv_sec) * 1000000LL + (int64_t)(bt2.tv_nsec - bt1.tv_nsec) / 1000LL;
++      if (de > 0) g_zb_end += (uint64_t)de;
++      if (dq > 0) g_zb_qsub += (uint64_t)dq;
++      if ((++g_zb_cnt % 1000ULL) == 0ULL) {
++         char buf[128];
++         int n = snprintf(buf, sizeof(buf), "zink-b: n=%llu endcb=%llu qsub=%llu (avg us)\n",
++                          (unsigned long long)g_zb_cnt,
++                          (unsigned long long)(g_zb_end / 1000ULL),
++                          (unsigned long long)(g_zb_qsub / 1000ULL));
++         if (n > 0) (void)write(2, buf, (size_t)n);
++         g_zb_end = g_zb_qsub = 0;
++      }
++   }
+ 
+    unsigned i = 0;
+    VkSemaphore *sem = bs->signal_semaphores.data;
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_context.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_context.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_context.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_context.c	2026-12-26 11:51:43.398704608 +0400
+@@ -4544,11 +4544,25 @@
+       memcpy(ctx->sample_locations, locations, size);
+ }
+ 
++#include <stdio.h>
++#include <time.h>
++#include <unistd.h>
++
++static inline uint64_t zf_now_us(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000u);
++}
++
++static uint64_t g_zf_cnt, g_zf_clr, g_zf_fb, g_zf_sf, g_zf_tot;
++
+ static void
+ zink_flush(struct pipe_context *pctx,
+            struct pipe_fence_handle **pfence,
+            unsigned flags)
+ {
++   uint64_t zt0 = zf_now_us(), zt1, zt2, zt3, zt4;
+    struct zink_context *ctx = zink_context(pctx);
+    bool deferred = flags & PIPE_FLUSH_DEFERRED;
+    bool deferred_fence = false;
+@@ -4577,6 +4591,7 @@
+       ctx->fbfetch_outputs = fbfetch_outputs;
+       ctx->rp_changed |= fbfetch_outputs > 0;
+    }
++   zt1 = zf_now_us();
+ 
+    if (flags & PIPE_FLUSH_END_OF_FRAME) {
+ #if HAVE_RENDERDOC_INTEGRATION
+@@ -4642,6 +4657,7 @@
+       else
+          flush_batch(ctx, false);
+    }
++   zt2 = zf_now_us();
+ 
+    if (pfence) {
+       struct zink_tc_fence *mfence;
+@@ -4685,10 +4701,28 @@
+             util_queue_fence_signal(&mfence->ready);
+       }
+    }
++   zt3 = zf_now_us();
+    if (bs) {
+       if (!(flags & (PIPE_FLUSH_DEFERRED | PIPE_FLUSH_ASYNC)))
+          sync_flush(ctx, bs);
+    }
++   zt4 = zf_now_us();
++   g_zf_clr += zt1 - zt0;
++   g_zf_fb  += zt2 - zt1;
++   g_zf_sf  += zt4 - zt3;
++   g_zf_tot += zt4 - zt0;
++   if ((++g_zf_cnt % 1000ULL) == 0ULL) {
++      char buf[160];
++      int n = snprintf(buf, sizeof(buf),
++                       "zink-fl: n=%llu tot=%llu clr=%llu fb=%llu sf=%llu (avg us)\n",
++                       (unsigned long long)g_zf_cnt,
++                       (unsigned long long)(g_zf_tot / 1000ULL),
++                       (unsigned long long)(g_zf_clr / 1000ULL),
++                       (unsigned long long)(g_zf_fb / 1000ULL),
++                       (unsigned long long)(g_zf_sf / 1000ULL));
++      if (n > 0) (void)write(2, buf, (size_t)n);
++      g_zf_clr = g_zf_fb = g_zf_sf = g_zf_tot = 0;
++   }
+ }
+ 
+ void
+@@ -6321,7 +6355,7 @@
+    if (is_compute_only || zink_debug & ZINK_DEBUG_NOREORDER)
+       ctx->no_reorder = true;
+ 
+-   if (!(flags & PIPE_CONTEXT_PREFER_THREADED) || flags & PIPE_CONTEXT_COMPUTE_ONLY) {
++   if (!screen->threaded || !(flags & PIPE_CONTEXT_PREFER_THREADED) || flags & PIPE_CONTEXT_COMPUTE_ONLY) {
+       return &ctx->base;
+    }
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_instance.py /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_instance.py
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_instance.py	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_instance.py	2026-12-25 13:42:17.522011371 +0400
+@@ -81,7 +81,7 @@
+ 
+ #include <vulkan/vulkan_core.h>
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && defined(HAVE_MOLTENVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+@@ -253,7 +253,7 @@
+ 
+    VkInstanceCreateInfo ici = {0};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+-#ifdef __APPLE__
++#if defined(__APPLE__) && defined(HAVE_MOLTENVK)
+    ici.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+ #endif
+    ici.pApplicationInfo = &ai;
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_resource.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_resource.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_resource.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_resource.c	2026-12-25 19:28:47.759191118 +0400
+@@ -48,9 +48,7 @@
+ #include "util/os_file.h"
+ #include "frontend/winsys_handle.h"
+ 
+-#if !defined(__APPLE__)
+ #define ZINK_USE_DMABUF
+-#endif
+ 
+ #if defined(ZINK_USE_DMABUF) && !defined(_WIN32)
+ #include "drm-uapi/drm_fourcc.h"
+@@ -60,7 +58,7 @@
+ #define DRM_FORMAT_MOD_LINEAR 0
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && defined(HAVE_MOLTENVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_screen.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_screen.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/drivers/zink/zink_screen.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/drivers/zink/zink_screen.c	2026-12-26 11:37:24.777152770 +0400
+@@ -71,8 +71,7 @@
+ #else
+ #include <unistd.h>
+ #if DETECT_OS_APPLE
+-/* See the vulkan-loader-rpath meson option for how to specify rpath at build time. */
+-#define VK_LIBNAME "@rpath/libvulkan.1.dylib"
++#define VK_LIBNAME "/hakios/lib/libvulkan_powervr_mesa.dylib"
+ #elif DETECT_OS_ANDROID
+ #define VK_LIBNAME "libvulkan.so"
+ #else
+@@ -80,7 +79,7 @@
+ #endif
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && defined(HAVE_MOLTENVK)
+ #include "MoltenVK/mvk_vulkan.h"
+ // Source of MVK_VERSION
+ #include "MoltenVK/mvk_config.h"
+@@ -1192,7 +1191,11 @@
+    }
+ 
+    caps->dmabuf =
+-#if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
++#if (defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)) || defined(__APPLE__)
++#ifndef DRM_PRIME_CAP_IMPORT
++#define DRM_PRIME_CAP_IMPORT 0x1
++#define DRM_PRIME_CAP_EXPORT 0x2
++#endif
+       screen->info.have_KHR_external_memory_fd &&
+       screen->info.have_EXT_external_memory_dma_buf &&
+       screen->info.have_EXT_queue_family_foreign
+@@ -3503,11 +3506,17 @@
+    if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_AUTO)
+       zink_descriptor_mode = debug_get_option_zink_descriptor_mode();
+ 
++#ifdef __APPLE__
++   /* Single-threaded submit/context on 4xA53 removes TC+zfq wakeups and L1/L2 bounce. */
++   screen->threaded = false;
++   screen->threaded_submit = false;
++#else
+    screen->threaded = util_get_cpu_caps()->nr_cpus > 1 && debug_get_bool_option("GALLIUM_THREAD", util_get_cpu_caps()->nr_cpus > 1);
+    if (zink_debug & ZINK_DEBUG_FLUSHSYNC)
+       screen->threaded_submit = false;
+    else
+       screen->threaded_submit = screen->threaded;
++#endif
+    screen->abort_on_hang = debug_get_bool_option("ZINK_HANG_ABORT", false);
+ 
+ 
+@@ -3515,19 +3524,28 @@
+ 
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
+    if (!screen->loader_lib) {
+-      if (!screen->driver_name_is_inferred)
+-         mesa_loge("ZINK: failed to load "VK_LIBNAME);
++      mesa_loge("ZINK: failed to load %s: %s", VK_LIBNAME, util_dl_error());
+       goto fail;
+    }
+ 
+    screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetInstanceProcAddr");
+    screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetDeviceProcAddr");
++#if DETECT_OS_APPLE
++   if (!screen->vk_GetInstanceProcAddr) {
++      screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vk_icdGetInstanceProcAddr");
++   }
++   if (!screen->vk_GetInstanceProcAddr) {
++      mesa_loge("ZINK: failed to get vk_icdGetInstanceProcAddr");
++      goto fail;
++   }
++#else
+    if (!screen->vk_GetInstanceProcAddr ||
+        !screen->vk_GetDeviceProcAddr) {
+       if (!screen->driver_name_is_inferred)
+          mesa_loge("ZINK: failed to get proc address");
+       goto fail;
+    }
++#endif
+ 
+    if (config) {
+       driParseConfigFiles(config->options, config->options_info,
+@@ -3548,11 +3566,21 @@
+       /* We don't decrement instance_refcount here. This prevents us from trying
+        * to create another instance on subsequent calls.
+        */
++      mesa_loge("ZINK: zink_create_instance failed");
+       simple_mtx_unlock(&instance_lock);
+       goto fail;
+    }
+    screen->instance = instance;
+    screen->instance_info = &instance_info;
++#if DETECT_OS_APPLE
++   if (!screen->vk_GetDeviceProcAddr) {
++      screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)screen->vk_GetInstanceProcAddr(instance, "vkGetDeviceProcAddr");
++   }
++   if (!screen->vk_GetDeviceProcAddr) {
++      mesa_loge("ZINK: failed to get vkGetDeviceProcAddr");
++      goto fail;
++   }
++#endif
+    simple_mtx_unlock(&instance_lock);
+ 
+    if (zink_debug & ZINK_DEBUG_VALIDATION) {
+@@ -3581,8 +3609,7 @@
+ 
+    choose_pdev(screen, dev_major, dev_minor, adapter_luid);
+    if (screen->pdev == VK_NULL_HANDLE) {
+-      if (!screen->driver_name_is_inferred)
+-         mesa_loge("ZINK: failed to choose pdev");
++      mesa_loge("ZINK: failed to choose pdev");
+       goto fail;
+    }
+    screen->is_cpu = screen->info.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+@@ -3598,8 +3625,7 @@
+    screen->have_dynamic_state_vertex_input_binding_stride = true;
+ 
+    if (!zink_get_physical_device_info(screen)) {
+-      if (!screen->driver_name_is_inferred)
+-         debug_printf("ZINK: failed to detect features\n");
++      mesa_loge("ZINK: failed to detect features");
+       goto fail;
+    }
+ 
+@@ -3686,8 +3712,10 @@
+    disable_features(screen);
+ 
+    struct zink_device *zdev = zink_create_logical_device(screen);
+-   if (!zdev->dev)
++   if (!zdev->dev) {
++      mesa_loge("ZINK: zink_create_logical_device failed");
+       goto fail;
++   }
+    screen->dev = zdev->dev;
+    screen->queue_lock = &zdev->queue_lock;
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/frontends/dri/dri_screen.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/frontends/dri/dri_screen.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/gallium/frontends/dri/dri_screen.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/gallium/frontends/dri/dri_screen.c	2026-12-25 19:28:47.687187638 +0400
+@@ -652,7 +652,11 @@
+    screen->has_reset_status_query = pscreen->caps.device_reset_status_query;
+    screen->has_multibuffer = has_multibuffer;
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(__APPLE__)
++#ifndef DRM_PRIME_CAP_IMPORT
++#define DRM_PRIME_CAP_IMPORT 0x1
++#define DRM_PRIME_CAP_EXPORT 0x2
++#endif
+    unsigned dmabuf_caps = pscreen->caps.dmabuf;
+    if (dmabuf_caps & DRM_PRIME_CAP_IMPORT)
+       screen->dmabuf_import = true;
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/meson.build /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/meson.build
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/meson.build	2026-12-17 21:58:41.123651013 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/meson.build	2026-12-25 12:33:25.647390868 +0400
+@@ -205,7 +205,8 @@
+     vulkan_icd_link_args,
+     ld_args_build_id,
+     ld_args_bsymbolic,
+-    ld_args_gc_sections
++    ld_args_gc_sections,
++    host_machine.system() == 'darwin' ? '-Wl,-undefined,dynamic_lookup' : [],
+   ],
+   link_depends : vulkan_icd_link_depends,
+   gnu_symbol_visibility : 'hidden',
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_arch_device.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_arch_device.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_arch_device.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_arch_device.c	2026-12-25 21:40:11.208568475 +0400
+@@ -1048,6 +1048,7 @@
+    simple_mtx_destroy(&device->rs_mtx);
+ 
+    pvr_device_dummy_rt_finish(device);
++   pvr_rt_dataset_pool_drain(device);
+    pvr_arch_border_color_table_finish(device);
+    pvr_robustness_buffer_finish(device);
+    pvr_spm_finish_scratch_buffer_store(device);
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_arch_job_render.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_arch_job_render.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_arch_job_render.c	2026-12-16 19:56:34.221690541 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_arch_job_render.c	2026-12-25 21:40:11.184568901 +0400
+@@ -644,6 +644,12 @@
+    assert(height <= rogue_get_render_size_max_y(dev_info));
+    assert(layers > 0 && layers <= PVR_MAX_FRAMEBUFFER_LAYERS);
+ 
++   rt_dataset = pvr_rt_dataset_pool_get(device, width, height, samples, layers);
++   if (rt_dataset != NULL) {
++      *rt_dataset_out = rt_dataset;
++      return VK_SUCCESS;
++   }
++
+    pvr_arch_rt_mtile_info_init(dev_info, &mtile_info, width, height, samples);
+ 
+    rt_dataset = vk_zalloc(&device->vk.alloc,
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_arch_queue.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_arch_queue.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_arch_queue.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_arch_queue.c	2026-12-26 11:51:43.347703699 +0400
+@@ -900,6 +900,7 @@
+ 
+ static VkResult pvr_clear_last_submits_syncs(struct pvr_queue *queue)
+ {
++#ifndef __APPLE__
+    struct vk_sync_wait waits[PVR_JOB_TYPE_MAX * 2];
+    uint32_t wait_count = 0;
+    VkResult result;
+@@ -930,6 +931,7 @@
+ 
+    if (result != VK_SUCCESS)
+       return vk_error(queue, result);
++#endif
+ 
+    for (uint32_t i = 0; i < PVR_JOB_TYPE_MAX; i++) {
+       if (queue->next_job_wait_sync[i]) {
+@@ -1051,14 +1053,31 @@
+    return result;
+ }
+ 
++#include <stdio.h>
++#include <time.h>
++#include <unistd.h>
++
++static inline uint64_t q_delta_us(struct timespec a, struct timespec b)
++{
++   int64_t dt = (int64_t)(b.tv_sec - a.tv_sec) * 1000000LL +
++                (int64_t)(b.tv_nsec - a.tv_nsec) / 1000LL;
++   return dt > 0 ? (uint64_t)dt : 0ULL;
++}
++
++static uint64_t g_qsub_cnt, g_qsub_us;
++static uint32_t g_qslow_cnt;
++
+ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
+                                         struct vk_queue_submit *submit)
+ {
++   struct timespec ts0, ts1, ts2, ts3, ts4;
++   clock_gettime(CLOCK_MONOTONIC, &ts0);
+    struct pvr_queue *driver_queue = container_of(queue, struct pvr_queue, vk);
+    struct pvr_device *device = driver_queue->device;
+    VkResult result;
+ 
+    result = pvr_clear_last_submits_syncs(driver_queue);
++   clock_gettime(CLOCK_MONOTONIC, &ts1);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+@@ -1069,6 +1088,7 @@
+       if (result != VK_SUCCESS)
+          return result;
+    }
++   clock_gettime(CLOCK_MONOTONIC, &ts2);
+ 
+    struct pvr_suspended_data suspended_data = {0};
+ 
+@@ -1081,12 +1101,38 @@
+       if (result != VK_SUCCESS)
+          return result;
+    }
++   clock_gettime(CLOCK_MONOTONIC, &ts3);
+ 
+    assert(suspended_data.rts == NULL && "suspended graphics job never resumed");
+ 
+    result = pvr_process_queue_signals(driver_queue,
+                                       submit->signals,
+                                       submit->signal_count);
++   clock_gettime(CLOCK_MONOTONIC, &ts4);
++   uint64_t dt = q_delta_us(ts0, ts4);
++   g_qsub_us += dt;
++   if (dt > 50000ULL && g_qslow_cnt < 10u) {
++      g_qslow_cnt++;
++      char buf[160];
++      int n = snprintf(buf, sizeof(buf),
++                       "pvr-qslow: dt=%llu clr=%llu wait=%llu cmd=%llu sig=%llu ncmd=%u\n",
++                       (unsigned long long)dt,
++                       (unsigned long long)q_delta_us(ts0, ts1),
++                       (unsigned long long)q_delta_us(ts1, ts2),
++                       (unsigned long long)q_delta_us(ts2, ts3),
++                       (unsigned long long)q_delta_us(ts3, ts4),
++                       submit->command_buffer_count);
++      if (n > 0) (void)write(2, buf, (size_t)n);
++   }
++   if ((++g_qsub_cnt % 1000ULL) == 0ULL) {
++      char buf[128];
++      int n = snprintf(buf, sizeof(buf), "pvr-qsub: n=%llu tot=%llu(avg=%llu us)\n",
++                       (unsigned long long)g_qsub_cnt,
++                       (unsigned long long)g_qsub_us,
++                       (unsigned long long)(g_qsub_us / 1000ULL));
++      if (n > 0) (void)write(2, buf, (size_t)n);
++      g_qsub_us = 0;
++   }
+    if (result != VK_SUCCESS)
+       return result;
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_bo.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_bo.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.c	2026-12-26 11:57:57.394420123 +0400
+@@ -28,6 +28,11 @@
+ #include <limits.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
+ #include <stdio.h>
+ #include <vulkan/vulkan.h>
+ 
+@@ -131,10 +136,65 @@
+    return VK_SUCCESS;
+ }
+ 
++#define PVR_BO_POOL_SLOTS      512u
++#define PVR_BO_POOL_MAX_BYTES  (112ULL << 20)
++#define PVR_BO_POOL_MAX_SINGLE (16ULL << 20)
++
++static uint64_t g_bop_hit, g_bop_miss, g_bop_zero_us;
++static uint64_t g_bop_miss_big, g_bop_miss_flag[16];
++
++#ifdef __APPLE__
++extern uint64_t hakios_drm_cur_gen(void);
++extern uint64_t hakios_drm_done_gen(void);
++extern void hakios_drm_set_unmap_gen(uint64_t gen);
++extern void hakios_drm_clear_unmap_gen(void);
++#else
++static inline uint64_t hakios_drm_cur_gen(void) { return 0; }
++static inline uint64_t hakios_drm_done_gen(void) { return 0; }
++static inline void hakios_drm_set_unmap_gen(uint64_t gen) { (void)gen; }
++static inline void hakios_drm_clear_unmap_gen(void) {}
++#endif
++
++struct pvr_bo_pool_ent {
++   struct pvr_bo *bo;
++   uint32_t lru;
++   uint64_t retire_gen;
++};
++
++static pthread_mutex_t g_bo_pool_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct pvr_bo_pool_ent g_bo_pool[PVR_BO_POOL_SLOTS];
++static uint64_t g_bo_pool_bytes;
++static uint32_t g_bo_pool_lru;
++
++static void pvr_bo_free_real(struct pvr_device *device, struct pvr_bo *pvr_bo);
++
++static void pvr_bo_pool_drain(struct pvr_device *device)
++{
++   struct pvr_bo *to_free[PVR_BO_POOL_SLOTS];
++   uint32_t cnt = 0;
++
++   pthread_mutex_lock(&g_bo_pool_lock);
++   for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
++      if (g_bo_pool[i].bo != NULL &&
++          (device == NULL || g_bo_pool[i].bo->device == device)) {
++         g_bo_pool_bytes -= g_bo_pool[i].bo->bo->size;
++         to_free[cnt++] = g_bo_pool[i].bo;
++         g_bo_pool[i].bo = NULL;
++         g_bo_pool[i].lru = 0;
++      }
++   }
++   pthread_mutex_unlock(&g_bo_pool_lock);
++
++   for (uint32_t i = 0; i < cnt; i++)
++      pvr_bo_free_real(to_free[i]->device, to_free[i]);
++}
++
+ void pvr_bo_store_destroy(struct pvr_device *device)
+ {
+    struct pvr_bo_store *store = device->bo_store;
+ 
++   pvr_bo_pool_drain(device);
++
+    if (likely(!store))
+       return;
+ 
+@@ -345,8 +405,77 @@
+                       uint64_t flags,
+                       struct pvr_bo **const pvr_bo_out)
+ {
+-   struct pvr_bo *pvr_bo;
++   struct pvr_bo *pvr_bo = NULL;
+    VkResult result;
++   uint64_t req_size = ALIGN_POT(ALIGN_POT(size, alignment),
++                                 device->ws->page_size);
++
++   if (!(flags & PVR_BO_ALLOC_FLAG_PM_FW_PROTECT) &&
++       req_size <= PVR_BO_POOL_MAX_SINGLE) {
++      bool want_map = (flags & PVR_BO_ALLOC_FLAG_CPU_MAPPED) != 0;
++      uint64_t done_gen = hakios_drm_done_gen();
++      pthread_mutex_lock(&g_bo_pool_lock);
++      for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
++         struct pvr_bo *cand = g_bo_pool[i].bo;
++         if (cand != NULL &&
++             g_bo_pool[i].retire_gen <= done_gen &&
++             cand->device == device &&
++             cand->heap == heap &&
++             cand->alloc_flags == flags &&
++             cand->bo != NULL &&
++             (want_map ? cand->bo->map != NULL : cand->bo->map == NULL) &&
++             cand->bo->size == req_size &&
++             cand->vma != NULL &&
++             (cand->vma->dev_addr.addr & (alignment - 1ULL)) == 0) {
++            pvr_bo = cand;
++            g_bo_pool_bytes -= req_size;
++            g_bo_pool[i].bo = NULL;
++            g_bo_pool[i].lru = 0;
++            g_bo_pool[i].retire_gen = 0;
++            break;
++         }
++      }
++      pthread_mutex_unlock(&g_bo_pool_lock);
++      if (pvr_bo != NULL) {
++         if (want_map) {
++            struct timespec tz0, tz1;
++            clock_gettime(CLOCK_MONOTONIC, &tz0);
++            memset(pvr_bo->bo->map, 0, req_size);
++            clock_gettime(CLOCK_MONOTONIC, &tz1);
++            int64_t dt = (int64_t)(tz1.tv_sec - tz0.tv_sec) * 1000000LL +
++                         (int64_t)(tz1.tv_nsec - tz0.tv_nsec) / 1000LL;
++            if (dt > 0) g_bop_zero_us += (uint64_t)dt;
++         }
++         if (((++g_bop_hit) % 5000ULL) == 0ULL) {
++            char buf[256];
++            int n = snprintf(buf, sizeof(buf),
++                             "pvr-bop: hit=%llu miss=%llu big=%llu f0=%llu f1=%llu f2=%llu f3=%llu f4=%llu f5=%llu f6=%llu f7=%llu zero_us=%llu pool_mb=%llu\n",
++                             (unsigned long long)g_bop_hit,
++                             (unsigned long long)g_bop_miss,
++                             (unsigned long long)g_bop_miss_big,
++                             (unsigned long long)g_bop_miss_flag[0],
++                             (unsigned long long)g_bop_miss_flag[1],
++                             (unsigned long long)g_bop_miss_flag[2],
++                             (unsigned long long)g_bop_miss_flag[3],
++                             (unsigned long long)g_bop_miss_flag[4],
++                             (unsigned long long)g_bop_miss_flag[5],
++                             (unsigned long long)g_bop_miss_flag[6],
++                             (unsigned long long)g_bop_miss_flag[7],
++                             (unsigned long long)g_bop_zero_us,
++                             (unsigned long long)(g_bo_pool_bytes >> 20));
++            if (n > 0) (void)write(2, buf, (size_t)n);
++            g_bop_zero_us = 0;
++         }
++         pvr_bo->ref_count = 1;
++         pvr_bo_store_insert(device->bo_store, pvr_bo);
++         *pvr_bo_out = pvr_bo;
++         return VK_SUCCESS;
++      }
++      g_bop_miss++;
++      g_bop_miss_flag[flags & 15u]++;
++   } else if (req_size > PVR_BO_POOL_MAX_SINGLE) {
++      g_bop_miss_big++;
++   }
+ 
+    pvr_bo = pvr_bo_alloc_bo(device);
+    if (!pvr_bo) {
+@@ -354,6 +483,9 @@
+       goto err_out;
+    }
+ 
++   pvr_bo->device = device;
++   pvr_bo->heap = heap;
++   pvr_bo->alloc_flags = flags;
+    pvr_bo->ref_count = 1;
+ 
+    result = device->ws->ops->buffer_create(device->ws,
+@@ -467,20 +599,12 @@
+  *
+  * \sa #pvr_bo_alloc()
+  */
+-void pvr_bo_free(struct pvr_device *device, struct pvr_bo *pvr_bo)
++static void pvr_bo_free_real(struct pvr_device *device, struct pvr_bo *pvr_bo)
+ {
+-   if (!pvr_bo)
+-      return;
+-
+-   if (!p_atomic_dec_zero(&pvr_bo->ref_count))
+-      return;
+-
+ #if defined(HAVE_VALGRIND)
+    vk_free(&device->vk.alloc, pvr_bo->bo->vbits);
+ #endif /* defined(HAVE_VALGRIND) */
+ 
+-   pvr_bo_store_remove(device->bo_store, pvr_bo);
+-
+    device->ws->ops->vma_unmap(pvr_bo->vma);
+    device->ws->ops->heap_free(pvr_bo->vma);
+ 
+@@ -492,6 +616,103 @@
+    pvr_bo_free_bo(device, pvr_bo);
+ }
+ 
++void pvr_bo_free(struct pvr_device *device, struct pvr_bo *pvr_bo)
++{
++   if (!pvr_bo)
++      return;
++
++   if (!p_atomic_dec_zero(&pvr_bo->ref_count))
++      return;
++
++   pvr_bo_store_remove(device->bo_store, pvr_bo);
++
++   if (pvr_bo->device == device &&
++       !(pvr_bo->alloc_flags & PVR_BO_ALLOC_FLAG_PM_FW_PROTECT) &&
++       pvr_bo->bo != NULL &&
++       (((pvr_bo->alloc_flags & PVR_BO_ALLOC_FLAG_CPU_MAPPED) != 0) ==
++        (pvr_bo->bo->map != NULL)) &&
++       !pvr_bo->bo->is_imported &&
++       pvr_bo->vma != NULL &&
++       pvr_bo->bo->size <= PVR_BO_POOL_MAX_SINGLE) {
++      struct pvr_bo *evicted[8];
++      uint64_t ev_gen[8];
++      uint32_t ev_cnt = 0;
++      uint64_t bo_sz = pvr_bo->bo->size;
++      uint64_t done_gen = hakios_drm_done_gen();
++
++      pthread_mutex_lock(&g_bo_pool_lock);
++      while (g_bo_pool_bytes + bo_sz > PVR_BO_POOL_MAX_BYTES && ev_cnt < 8u) {
++         int oldest_ret = -1;
++         int oldest_any = -1;
++         for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
++            if (g_bo_pool[i].bo == NULL)
++               continue;
++            if (oldest_any < 0 ||
++                (int32_t)(g_bo_pool[i].lru - g_bo_pool[oldest_any].lru) < 0)
++               oldest_any = (int)i;
++            if (g_bo_pool[i].retire_gen <= done_gen &&
++                (oldest_ret < 0 ||
++                 (int32_t)(g_bo_pool[i].lru - g_bo_pool[oldest_ret].lru) < 0))
++               oldest_ret = (int)i;
++         }
++         int oldest = (oldest_ret >= 0) ? oldest_ret : oldest_any;
++         if (oldest < 0)
++            break;
++         g_bo_pool_bytes -= g_bo_pool[oldest].bo->bo->size;
++         ev_gen[ev_cnt] = g_bo_pool[oldest].retire_gen;
++         evicted[ev_cnt++] = g_bo_pool[oldest].bo;
++         g_bo_pool[oldest].bo = NULL;
++         g_bo_pool[oldest].lru = 0;
++         g_bo_pool[oldest].retire_gen = 0;
++      }
++      if (g_bo_pool_bytes + bo_sz <= PVR_BO_POOL_MAX_BYTES) {
++         int dst = -1;
++         int oldest_ret = -1;
++         int oldest_any = 0;
++         for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
++            if (g_bo_pool[i].bo == NULL) {
++               dst = (int)i;
++               break;
++            }
++            if ((int32_t)(g_bo_pool[i].lru - g_bo_pool[oldest_any].lru) < 0)
++               oldest_any = (int)i;
++            if (g_bo_pool[i].retire_gen <= done_gen &&
++                (oldest_ret < 0 ||
++                 (int32_t)(g_bo_pool[i].lru - g_bo_pool[oldest_ret].lru) < 0))
++               oldest_ret = (int)i;
++         }
++         if (dst < 0 && ev_cnt < 8u) {
++            int oldest = (oldest_ret >= 0) ? oldest_ret : oldest_any;
++            g_bo_pool_bytes -= g_bo_pool[oldest].bo->bo->size;
++            ev_gen[ev_cnt] = g_bo_pool[oldest].retire_gen;
++            evicted[ev_cnt++] = g_bo_pool[oldest].bo;
++            dst = oldest;
++         }
++         if (dst >= 0) {
++            g_bo_pool[dst].bo = pvr_bo;
++            g_bo_pool[dst].lru = ++g_bo_pool_lru;
++            g_bo_pool[dst].retire_gen = hakios_drm_cur_gen();
++            g_bo_pool_bytes += bo_sz;
++            pthread_mutex_unlock(&g_bo_pool_lock);
++            for (uint32_t i = 0; i < ev_cnt; i++) {
++               hakios_drm_set_unmap_gen(ev_gen[i]);
++               pvr_bo_free_real(evicted[i]->device, evicted[i]);
++               hakios_drm_clear_unmap_gen();
++            }
++            return;
++         }
++      }
++      pthread_mutex_unlock(&g_bo_pool_lock);
++      for (uint32_t i = 0; i < ev_cnt; i++) {
++         hakios_drm_set_unmap_gen(ev_gen[i]);
++         pvr_bo_free_real(evicted[i]->device, evicted[i]);
++         hakios_drm_clear_unmap_gen();
++      }
++   }
++
++   pvr_bo_free_real(device, pvr_bo);
++}
++
+ /**
+  * \brief Interface to initialize a pvr_suballocator.
+  *
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_bo.h /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.h
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_bo.h	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_bo.h	2026-12-25 21:48:53.357903982 +0400
+@@ -56,6 +56,9 @@
+ 
+    struct pvr_winsys_bo *bo;
+    struct pvr_winsys_vma *vma;
++   struct pvr_device *device;
++   struct pvr_winsys_heap *heap;
++   uint64_t alloc_flags;
+    uint32_t ref_count;
+ };
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_device.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_device.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_device.c	2026-12-17 21:43:03.400676397 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_device.c	2026-12-26 11:57:57.368419902 +0400
+@@ -592,9 +592,19 @@
+    return result;
+ }
+ 
++#ifdef __APPLE__
++extern void hakios_drm_set_unmap_gen(uint64_t gen);
++extern void hakios_drm_clear_unmap_gen(void);
++#else
++static inline void hakios_drm_set_unmap_gen(uint64_t gen) { (void)gen; }
++static inline void hakios_drm_clear_unmap_gen(void) {}
++#endif
++
+ void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma)
+ {
++   hakios_drm_set_unmap_gen(0ULL);
+    device->ws->ops->vma_unmap(vma);
++   hakios_drm_clear_unmap_gen();
+    device->ws->ops->heap_free(vma);
+ }
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_instance.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_instance.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_instance.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_instance.c	2026-12-25 13:00:20.429400833 +0400
+@@ -92,7 +92,11 @@
+    bool is_pvr;
+    int32_t fd;
+ 
++#ifdef __APPLE__
++   fd = hakios_drm_open_pvr();
++#else
+    fd = open(drm_dev->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
++#endif
+    if (fd < 0) {
+       mesa_logd("Failed to open render node: %s\n",
+                 drm_dev->nodes[DRM_NODE_RENDER]);
+@@ -311,7 +315,12 @@
+    }
+ 
+    build_id_len = build_id_length(note);
++#if DETECT_OS_APPLE
++   /* Mach-O LC_UUID is 16 bytes; copy_build_id_to_sha1 zero-pads to BLAKE3_KEY_LEN. */
++   if (build_id_len < 16) {
++#else
+    if (build_id_len < BUILD_ID_EXPECTED_HASH_LENGTH) {
++#endif
+       mesa_loge("Build-id too short. It needs to be a SHA.");
+       return false;
+    }
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_physical_device.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_physical_device.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_physical_device.c	2026-12-17 21:59:11.740982977 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_physical_device.c	2026-12-25 12:42:46.555465786 +0400
+@@ -12,7 +12,9 @@
+ 
+ #include "pvr_physical_device.h"
+ 
++#ifndef __APPLE__
+ #include <sys/sysmacros.h>
++#endif
+ 
+ #include "git_sha1.h"
+ 
+@@ -1208,11 +1210,15 @@
+    primary_path = drm_render_device->nodes[DRM_NODE_PRIMARY];
+    pdevice->has_primary = false;
+    pdevice->primary_devid = 0;
+-   if (!stat(primary_path, &primary_stat)) {
++   if (primary_path && !stat(primary_path, &primary_stat)) {
+       pdevice->has_primary = true;
+       pdevice->primary_devid = primary_stat.st_rdev;
+    }
+ 
++#ifdef __APPLE__
++   pdevice->render_devid = 0;
++   (void)render_stat;
++#else
+    if (stat(render_path, &render_stat) != 0) {
+       result = vk_errorf(instance,
+                          VK_ERROR_INITIALIZATION_FAILED,
+@@ -1221,6 +1227,7 @@
+       goto err_vk_free_display_path;
+    }
+    pdevice->render_devid = render_stat.st_rdev;
++#endif
+ 
+    result =
+       pvr_winsys_create(render_path, display_path, true,
+@@ -1240,7 +1247,7 @@
+       goto err_pvr_winsys_destroy;
+ 
+    if (!pvr_device_is_conformant(&pdevice->dev_info)) {
+-#if !DETECT_OS_ANDROID
++#if !DETECT_OS_ANDROID && !DETECT_OS_APPLE
+       if (!os_get_option("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+          result = vk_errorf(instance,
+                             VK_ERROR_INCOMPATIBLE_DRIVER,
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_rt_dataset.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_rt_dataset.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-26 11:51:43.332703432 +0400
+@@ -6,6 +6,8 @@
+ 
+ #include "pvr_rt_dataset.h"
+ 
++#include <pthread.h>
++
+ #include "pvr_device.h"
+ #include "pvr_free_list.h"
+ 
+@@ -60,7 +62,31 @@
+    rt_dataset->vheap_rtc_bo = NULL;
+ }
+ 
+-void pvr_render_target_dataset_destroy(struct pvr_rt_dataset *rt_dataset)
++#ifdef __APPLE__
++extern uint64_t hakios_drm_cur_gen(void);
++extern uint64_t hakios_drm_done_gen(void);
++#else
++static inline uint64_t hakios_drm_cur_gen(void) { return 0; }
++static inline uint64_t hakios_drm_done_gen(void) { return 0; }
++#endif
++
++#include <stdio.h>
++#include <unistd.h>
++
++#define PVR_RT_POOL_MAX 256u
++
++struct pvr_rt_pool_ent {
++   struct pvr_rt_dataset *ds;
++   uint32_t lru;
++   uint64_t retire_gen;
++};
++
++static pthread_mutex_t g_rt_pool_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct pvr_rt_pool_ent g_rt_pool[PVR_RT_POOL_MAX];
++static uint32_t g_rt_pool_lru;
++
++static void
++pvr_render_target_dataset_destroy_real(struct pvr_rt_dataset *rt_dataset)
+ {
+    struct pvr_device *device = rt_dataset->device;
+ 
+@@ -74,3 +100,115 @@
+ 
+    vk_free(&device->vk.alloc, rt_dataset);
+ }
++
++static uint32_t g_rt_miss_log;
++
++struct pvr_rt_dataset *
++pvr_rt_dataset_pool_get(struct pvr_device *device,
++                        uint32_t width,
++                        uint32_t height,
++                        uint32_t samples,
++                        uint32_t layers)
++{
++   struct pvr_rt_dataset *hit = NULL;
++   uint32_t busy_match = 0, used_cnt = 0;
++
++   if (width > 2048u || height > 2048u)
++      return NULL;
++
++   uint64_t done_gen = hakios_drm_done_gen();
++   pthread_mutex_lock(&g_rt_pool_lock);
++   for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
++      struct pvr_rt_dataset *ds = g_rt_pool[i].ds;
++      if (ds != NULL) {
++         used_cnt++;
++         if (ds->device == device &&
++             ds->global_free_list == device->global_free_list &&
++             ds->width == width &&
++             ds->height == height &&
++             ds->samples == samples &&
++             ds->layers == layers &&
++             !ds->need_frag) {
++            if (g_rt_pool[i].retire_gen <= done_gen) {
++               hit = ds;
++               g_rt_pool[i].ds = NULL;
++               g_rt_pool[i].lru = 0;
++               g_rt_pool[i].retire_gen = 0;
++               break;
++            }
++            busy_match++;
++         }
++      }
++   }
++   pthread_mutex_unlock(&g_rt_pool_lock);
++
++   if (hit == NULL && g_rt_miss_log < 0u) {
++      g_rt_miss_log++;
++      char buf[128];
++      int n = snprintf(buf, sizeof(buf),
++                       "pvr-rtm: %ux%u s=%u l=%u busy=%u used=%u\n",
++                       width, height, samples, layers, busy_match, used_cnt);
++      if (n > 0) (void)write(2, buf, (size_t)n);
++   }
++
++   return hit;
++}
++
++void pvr_rt_dataset_pool_drain(struct pvr_device *device)
++{
++   struct pvr_rt_dataset *to_free[PVR_RT_POOL_MAX];
++   uint32_t cnt = 0;
++
++   pthread_mutex_lock(&g_rt_pool_lock);
++   for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
++      if (g_rt_pool[i].ds != NULL &&
++          (device == NULL || g_rt_pool[i].ds->device == device)) {
++         to_free[cnt++] = g_rt_pool[i].ds;
++         g_rt_pool[i].ds = NULL;
++         g_rt_pool[i].lru = 0;
++      }
++   }
++   pthread_mutex_unlock(&g_rt_pool_lock);
++
++   for (uint32_t i = 0; i < cnt; i++)
++      pvr_render_target_dataset_destroy_real(to_free[i]);
++}
++
++void pvr_render_target_dataset_destroy(struct pvr_rt_dataset *rt_dataset)
++{
++   struct pvr_rt_dataset *victim = NULL;
++
++   if (rt_dataset == NULL)
++      return;
++
++   if (rt_dataset->device == NULL ||
++       rt_dataset->need_frag ||
++       rt_dataset->width > 2048u ||
++       rt_dataset->height > 2048u) {
++      pvr_render_target_dataset_destroy_real(rt_dataset);
++      return;
++   }
++
++   pthread_mutex_lock(&g_rt_pool_lock);
++   int dst = -1;
++   int oldest = 0;
++   for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
++      if (g_rt_pool[i].ds == NULL) {
++         dst = (int)i;
++         break;
++      }
++      if ((int32_t)(g_rt_pool[i].lru - g_rt_pool[oldest].lru) < 0)
++         oldest = (int)i;
++   }
++   if (dst < 0) {
++      victim = g_rt_pool[oldest].ds;
++      dst = oldest;
++   }
++   g_rt_pool[dst].ds = rt_dataset;
++   g_rt_pool[dst].lru = ++g_rt_pool_lru;
++   g_rt_pool[dst].retire_gen = hakios_drm_cur_gen();
++   pthread_mutex_unlock(&g_rt_pool_lock);
++
++   if (victim != NULL)
++      pvr_render_target_dataset_destroy_real(victim);
++}
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_rt_dataset.h /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_rt_dataset.h
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/pvr_rt_dataset.h	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/pvr_rt_dataset.h	2026-12-25 21:40:11.149569522 +0400
+@@ -68,6 +68,12 @@
+ void pvr_rt_tpc_data_fini(struct pvr_rt_dataset *rt_dataset);
+ void pvr_rt_vheap_rtc_data_fini(struct pvr_rt_dataset *rt_dataset);
+ 
++struct pvr_rt_dataset *pvr_rt_dataset_pool_get(struct pvr_device *device,
++                                               uint32_t width,
++                                               uint32_t height,
++                                               uint32_t samples,
++                                               uint32_t layers);
++void pvr_rt_dataset_pool_drain(struct pvr_device *device);
+ void pvr_render_target_dataset_destroy(struct pvr_rt_dataset *rt_dataset);
+ 
+ static inline void
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c	2026-12-25 21:24:44.328845714 +0400
+@@ -83,6 +83,7 @@
+                      "Failed to destroy gem bo");
+ }
+ 
++#ifndef __APPLE__
+ static VkResult pvr_drm_get_bo_mmap_offset(struct pvr_drm_winsys *drm_ws,
+                                            uint32_t handle,
+                                            uint64_t *const offset_out)
+@@ -103,6 +104,7 @@
+ 
+    return VK_SUCCESS;
+ }
++#endif
+ 
+ static void pvr_drm_buffer_acquire(struct pvr_drm_winsys_bo *drm_bo)
+ {
+@@ -309,6 +311,12 @@
+ 
+    assert(!bo->map);
+ 
++#ifdef __APPLE__
++   (void)addr;
++   (void)offset;
++   map = hakios_drm_map(drm_ws->base.render_fd, drm_bo->handle, bo->size);
++   result = (map != MAP_FAILED) ? VK_SUCCESS : vk_error(NULL, VK_ERROR_MEMORY_MAP_FAILED);
++#else
+    result = pvr_drm_get_bo_mmap_offset(drm_ws, drm_bo->handle, &offset);
+    if (result != VK_SUCCESS)
+       goto err_out;
+@@ -320,6 +328,7 @@
+                      drm_ws->base.render_fd,
+                      offset,
+                      &map);
++#endif
+    if (result != VK_SUCCESS)
+       goto err_out;
+ 
+@@ -341,7 +350,14 @@
+ 
+    assert(bo->map);
+ 
++#ifdef __APPLE__
++   struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(bo->ws);
++   (void)reserve;
++   hakios_drm_unmap(drm_ws->base.render_fd, drm_bo->handle, bo->map);
++   result = VK_SUCCESS;
++#else
+    result = pvr_munmap(bo->map, bo->size, reserve);
++#endif
+ 
+    VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
+ 
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/winsys/pvr_winsys.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/winsys/pvr_winsys.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/imagination/vulkan/winsys/pvr_winsys.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/imagination/vulkan/winsys/pvr_winsys.c	2026-12-25 12:27:28.536265023 +0400
+@@ -59,7 +59,11 @@
+    int display_fd;
+    int render_fd;
+ 
++#ifdef __APPLE__
++   render_fd = hakios_drm_open_pvr();
++#else
+    render_fd = open(render_path, O_RDWR | O_CLOEXEC);
++#endif
+    if (render_fd < 0) {
+       result = vk_errorf(NULL,
+                          VK_ERROR_INITIALIZATION_FAILED,
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/meson.build /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/meson.build
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/meson.build	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/meson.build	2026-12-25 12:27:45.048386869 +0400
+@@ -11,6 +11,11 @@
+ subdir('android_stub')
+ subdir('util')
+ 
++if host_machine.system() == 'darwin' and with_imagination_vk
++  subdir('hakios-drm')
++  dep_libdrm = dep_hakios_drm
++endif
++
+ inc_mesa = include_directories('mesa')
+ inc_src = include_directories('.')
+ inc_gallium = include_directories('gallium/include')
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/vulkan/runtime/vk_image.c /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/vulkan/runtime/vk_image.c
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/vulkan/runtime/vk_image.c	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/vulkan/runtime/vk_image.c	2026-12-25 19:36:13.309339728 +0400
+@@ -23,7 +23,7 @@
+ 
+ #include "vk_image.h"
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ #include <drm-uapi/drm_fourcc.h>
+ #endif
+ 
+@@ -111,7 +111,7 @@
+       vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
+ #endif
+ 
+@@ -196,7 +196,7 @@
+    vk_object_free(device, alloc, image);
+ }
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
+                                                  VkImage _image,
+diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/vulkan/runtime/vk_image.h /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/vulkan/runtime/vk_image.h
+--- /home/userxd/redmi-main/references/mesa/mesa-26.3.2/src/vulkan/runtime/vk_image.h	2026-12-09 18:19:27.000000000 +0400
++++ /home/userxd/redmi-main/HakiOS/mesa-pvr/src/src/vulkan/runtime/vk_image.h	2026-12-25 12:32:38.037158416 +0400
+@@ -80,7 +80,7 @@
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's

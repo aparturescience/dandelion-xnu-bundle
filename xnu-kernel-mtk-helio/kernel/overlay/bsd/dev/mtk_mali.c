@@ -77,7 +77,9 @@ static LCK_GRP_DECLARE(kept_lock_group, "hakios-said");
 static LCK_MTX_DECLARE(kept_lock, &kept_lock_group);
 
 /* A line from the kernel itself, kept and said again every minute as kern.hakios.say's "!" ones are. */
+extern void hakios_log_stream_putc(char c);
 void hakios_keep(const char *format, ...) __printflike(1, 2);
+void hakios_keep_replay(void);
 void
 hakios_keep(const char *format, ...)
 {
@@ -88,10 +90,20 @@ hakios_keep(const char *format, ...)
 	vsnprintf(line, sizeof(line), format, ap);
 	va_end(ap);
 	printf("%s\n", line);
+	for (const char *p = line; *p != 0; p++) {
+		hakios_log_stream_putc(*p);
+	}
+	hakios_log_stream_putc('\n');
 	lck_mtx_lock(&kept_lock);
 	strlcpy(kept_lines[kept_next % KEPT_LINES], line, sizeof(kept_lines[0]));
 	kept_next++;
 	lck_mtx_unlock(&kept_lock);
+}
+
+void
+hakios_keep_replay(void)
+{
+	/* hakios_keep() now writes directly to hakios_log_stream_putc(). */
 }
 
 static int

@@ -962,6 +962,47 @@ restore_var(void)
 	if (pid < 0 || wait4(pid, &status, 0, NULL) != pid || !WIFEXITED(status)) {
 		printf("  var_store did not run\n");
 	}
+	/*
+	 * One-time migration when switching ADT identity from iPod -> iPhone10,3 (D22AP):
+	 * drop stale cached MobileGestalt plist & SpringBoard icon state while preserving
+	 * the persisted LaunchServices .csstore so warm boot stays fast (~20-30s).
+	 */
+	{
+		struct stat mst;
+		if (stat("/private/var/.hakios_identity_d22", &mst) != 0) {
+			static char dbuf[4096];
+			static const char prefix[] = "/private/var/containers/Shared/SystemGroup/";
+			static const char suffix[] = "/Library/Caches/com.apple.MobileGestalt.plist";
+			off_t pos = 0;
+			ssize_t dn;
+			int dfd = open("/private/var/containers/Shared/SystemGroup", O_RDONLY | O_DIRECTORY, 0);
+			if (dfd >= 0) {
+				while ((dn = getdirentries(dfd, dbuf, sizeof(dbuf), &pos)) > 0) {
+					for (ssize_t at = 0; at < dn; at += ((struct dirent *)(dbuf + at))->d_reclen) {
+						const char *nm = ((struct dirent *)(dbuf + at))->d_name;
+						size_t nlen = strlen(nm);
+						char p[512];
+						if (nm[0] == '.' || sizeof(prefix) + nlen + sizeof(suffix) > sizeof(p)) {
+							continue;
+						}
+						memcpy(p, prefix, sizeof(prefix) - 1);
+						memcpy(p + sizeof(prefix) - 1, nm, nlen);
+						memcpy(p + sizeof(prefix) - 1 + nlen, suffix, sizeof(suffix));
+						if (unlink(p) == 0) {
+							printf("init: cleared stale MobileGestalt cache: %s\n", p);
+						}
+					}
+				}
+				close(dfd);
+			}
+			unlink("/private/var/mobile/Library/SpringBoard/IconState.plist");
+			unlink("/private/var/mobile/Library/SpringBoard/DesiredIconState.plist");
+			int mfd = open("/private/var/.hakios_identity_d22", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+			if (mfd >= 0) {
+				close(mfd);
+			}
+		}
+	}
 }
 
 static int
