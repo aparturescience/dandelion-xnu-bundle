@@ -173,6 +173,8 @@ cp obj/child root/bin/child
 # ends: the program and its job together, away from the system's job list below, which several working
 # copies are editing at once.
 [ -f obj/var_store ] && cp obj/var_store root/bin/
+mkdir -p root/LaunchDaemons
+rm -f root/LaunchDaemons/*.plist
 cp com.hakios.varstore.plist com.hakios.nullcomm.plist root/LaunchDaemons/
 echo "Darwin on image built $(date '+%Y-%m-%d %H:%M')" > root/etc/motd
 # 300000 bytes, byte i = (i*31 + (i>>8)) & 0xff; init verifies it through read() and mmap()
@@ -621,7 +623,7 @@ if [ -n "$FLASHBOOT" ] && [ -f $CACHE/dyld_shared_cache_arm64 ]; then
 fi
 
 # --- the system image -----------------------------------------------------------------------------
-if [ -f $SYSFILES/system.manifest ] && [ -f $CACHE/dyld_shared_cache_arm64 ] &&
+if [ -z "$SKIP_SYSTEM" ] && [ -f $SYSFILES/system.manifest ] && [ -f $CACHE/dyld_shared_cache_arm64 ] &&
 	{ [ ! -f system.apfs ] || [ obj/stage0 -nt system.apfs ] || [ $SYSFILES/system.manifest -nt system.apfs ] ||
 	  [ $SYSFILES/cryptex -nt system.apfs ] || [ $SYSFILES/cryptex-app -nt system.apfs ] || [ -n "$SYSTEM" ]; }; then
 	# what system/select-system.py has chosen since system/rootfs was extracted is not in it, and would not be

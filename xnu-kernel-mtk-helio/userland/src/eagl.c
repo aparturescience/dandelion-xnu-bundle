@@ -141,6 +141,7 @@ static int eagl_tracing;                /* this frame's calls are written down (
 static int frame_lines;                 /* boot-arg glframes=1: a line for every frame (see frame_end()) */
 static int latency_lines;               /* boot-arg touch_lat=1: when every frame began and ended (see frame_end()) */
 static uint64_t slow_calls_us;          /* boot-arg glslow=US: a line for every call that takes longer (eagl_leave()) */
+static int call_timing;                 /* boot-arg glprof=1 (or glslow=US): time every GL call and print the prof lines */
 static uint64_t call_began_us;          /* (when the call in progress began) */
 static uint64_t now_us(void);
 static void eagl_trace(const char *format, ...) __attribute__((format(printf, 1, 2)));
@@ -390,12 +391,17 @@ static void
 eagl_enter(struct eagl *e, unsigned offset)
 {
 	if (enter_depth++ == 0) {
-		uint64_t t0 = now_us(), t1, t2;
+		uint64_t t0 = 0, t1 = 0, t2 = 0;
 		pthread_t self = pthread_self();
 
+		if (call_timing) {
+			t0 = now_us();
+		}
 		pthread_mutex_lock(&g_gl_lock);
-		t1 = now_us();
-		e->lock_us += t1 - t0;
+		if (call_timing) {
+			t1 = now_us();
+			e->lock_us += t1 - t0;
+		}
 		if (g_bound_ctx == e && pthread_equal(g_bound_tid, self)) {
 			current = e;
 		} else {
@@ -415,13 +421,17 @@ eagl_enter(struct eagl *e, unsigned offset)
 				g_bound_ctx = e;
 				g_bound_tid = self;
 			}
-			t2 = now_us();
-			e->emc_us += t2 - t1;
-			e->mc_us += t2 - t1;
-			e->mc_calls++;
+			if (call_timing) {
+				t2 = now_us();
+				e->emc_us += t2 - t1;
+				e->mc_us += t2 - t1;
+				e->mc_calls++;
+			}
 		}
-		e->mc_us += t1 - t0;
-		e->cur_gl_began = now_us();
+		if (call_timing) {
+			e->mc_us += t1 - t0;
+			e->cur_gl_began = now_us();
+		}
 	}
 	slot_calls[offset / 8]++;
 	e->calls++;
@@ -452,18 +462,23 @@ eagl_leave(struct eagl *e, unsigned offset)
 		}
 	}
 	if (--enter_depth == 0) {
-		uint64_t t0 = now_us();
-		e->gl_us += t0 - e->cur_gl_began;
+		uint64_t t0 = 0;
+		if (call_timing) {
+			t0 = now_us();
+			e->gl_us += t0 - e->cur_gl_began;
+		}
 		if (current != NULL && !e->in_frame) {
 			hakios_gl_make_current(NULL);
 			current = NULL;
 			if (g_bound_ctx == e) {
 				g_bound_ctx = NULL;
 			}
-			uint64_t dt = now_us() - t0;
-			e->lmc_us += dt;
-			e->mc_us += dt;
-			e->mc_calls++;
+			if (call_timing) {
+				uint64_t dt = now_us() - t0;
+				e->lmc_us += dt;
+				e->mc_us += dt;
+				e->mc_calls++;
+			}
 		} else if (current != NULL) {
 			current = NULL;
 		}
@@ -1188,7 +1203,7 @@ frame_end(struct eagl *e, bool finished)
 	if (e->triangles > e->most_triangles) {
 		e->most_triangles = e->triangles;
 	}
-	if (e->frames <= 40 || e->frames % 20 == 0) {
+	if (call_timing && (e->frames <= 40 || e->frames % 20 == 0)) {
 		uint64_t tot = after - e->began;
 		uint64_t in_lib = e->mc_us + e->gl_us;
 		int64_t out = (int64_t)tot - (int64_t)in_lib;
@@ -1204,11 +1219,11 @@ frame_end(struct eagl *e, bool finished)
 		    (unsigned long long)e->gl_us, (unsigned long long)e->flushing, e->fl_cnt,
 		    (unsigned long long)e->draw_us, (long long)out);
 	}
-	if (e->frames == 30 || e->frames % 200 == 0) {
+	if (call_timing && (e->frames == 30 || e->frames % 200 == 0)) {
 		summary(e);
 	}
 	census_report();
-	if (e->frames == 60) {
+	if (e->frames == 10) {
 		check_errors = 0;
 	}
 	e->last_draws = e->draws;
@@ -2435,9 +2450,13 @@ census_report(void)
 {
 	char lately[900] = "", all[900] = "";
 	size_t used_lately = 0, used_all = 0;
-	uint64_t now = now_us();
+	uint64_t now;
 
-	if (!census_on || now - census_told < 10000000) {
+	if (!census_on) {
+		return;
+	}
+	now = now_us();
+	if (now - census_told < 10000000) {
 		return;
 	}
 	census_told = now;
@@ -4226,6 +4245,7 @@ install(void)
 		if ((argument = strstr(arguments, "glslow=")) != NULL) {
 			slow_calls_us = strtoull(argument + 7, NULL, 10);
 		}
+		call_timing = strstr(arguments, "glprof=1") != NULL || slow_calls_us != 0;
 		full_precision = strstr(arguments, "glprecision=0") == NULL;
 		vblur_on = strstr(arguments, "vblur=0") != NULL ? 0 : strstr(arguments, "vblur=2") != NULL ? 2 : 1;
 		if ((argument = strstr(arguments, "glplain=")) != NULL) {

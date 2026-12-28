@@ -20,6 +20,20 @@ This project ports Apple's open-source XNU kernel (`xnu-8796`, iOS 16 generation
 | Kernel log | Persistent 10 MiB `xnulog` partition on eMMC; read from OrangeFox Recovery |
 | Device identity | `iPhone10,3` / `D22AP` ADT identity (Home bar & gesture edge layout) |
 
+## Release userland defaults
+
+`xnu-kernel-mtk-helio/userland/build-release.sh` rebuilds `root.apfs` for daily use: `QUIET=1`
+(launchd stderr dropped), `OSLOG` empty (no daemon os_log duplicated to `/dev/console`),
+`RC_JOBS=rc.jobs.idle` (the boot test suite and `cpu_test 240 &` are opt-in with
+`RC_JOBS=rc.jobs`, `rc.jobs.fps`, ...), and `analyticsd`/`diagnosticd` left out. `SKIP_SYSTEM=1`
+skips rebuilding the 2.4 GiB `system.apfs` when only `root.apfs` changed.
+
+Built-in profilers are off by default now. Boot args: `glprof=1` (per-GL-call timing in
+`eagl.c`), `glslow=US`, `glframes=1`, `pvr_stats=1` (kernel STAT/IO lines), `fb_stats=1`
+(framebuffer 5 s summary and CPU clock measurement). Mesa/Zink profilers:
+`glenv=HAKIOS_PVR_PROF=1`. The Mesa shader cache directory is
+`/private/var/mobile/Library/Caches/mesa_cache_<uid>` (persisted by `var_store`), not `/private/var/tmp`.
+
 ## Boot flow
 
 ```

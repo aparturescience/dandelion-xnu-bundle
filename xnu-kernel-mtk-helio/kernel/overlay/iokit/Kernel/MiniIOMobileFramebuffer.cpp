@@ -180,7 +180,7 @@ static TUNABLE(uint32_t, gFBXR, "fbxr", 0);
 #define kFBXRPointsHigh         896
 #define kFBXRSubtype            1792
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
-static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
+static TUNABLE(uint32_t, gFBTrace, "fbtrace", 0);
 /*
  * Boot-arg fbfit=1: keep the reference phone's proportions on a taller panel, black bands above and below.
  * fbfit=2: keep them by filling the panel's height instead, and cutting the sides: no bands, and
@@ -277,6 +277,7 @@ swapQueue(void)
  * touch takes to show (tools/latency.py; the touch's own lines: bsd/dev/hakios_input.c).
  */
 static TUNABLE(uint32_t, gTouchLat, "touch_lat", 0);
+static TUNABLE(uint32_t, gFBStats, "fb_stats", 0);   /* every-5-seconds summary and core clock measurement */
 
 static inline uint64_t
 micros(uint64_t absolute)
@@ -1698,7 +1699,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 			fZeroOld = fZeroFront;
 			fZeroFront = zeroHeld;
 			zeroHeld = NULL;
-			if (!zeroStraightLogged || (fSwapsShown > 0 && fSwapsShown % 120 == 0)) {
+			if (!zeroStraightLogged) {
 				zeroStraightLogged = true;
 				fbZeroLog("fb_zero: straight %u: surface %u -> OVL0 %#x pitch %u, crop %u,%u; %u straight, %u copied\n",
 				    fSwapsShown, swapWord(swap, SWAP_SURFACE(0)), fOvl[FLIP_OVL_L0_ADDR / 4], zeroPitch,
@@ -1790,19 +1791,21 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 		/* the first few reports only: the measurement holds interrupts off for a millisecond */
 		static unsigned measured;
 
-		if (measured < 8) {
+		if (gFBStats && measured < 8) {
 			int core;
 			uint32_t mhz = hakios_core_mhz(&core);
 
 			measured++;
 			hakios_keep("MiniIOMobileFramebuffer: core %d runs at %u MHz", core, mhz);
 		}
-		IOLog("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
-		    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
-		    "%u gave up; %u swaps came a refresh late themselves\n", fStatFrames, nanos / NSEC_PER_MSEC,
-		    fStatFrames * NSEC_PER_SEC / nanos, drawing / fStatFrames / NSEC_PER_USEC,
-		    waiting / fStatFrames / NSEC_PER_USEC, fStatOnBeat, fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0,
-		    fStatHeld, fStatLost, fStatSwapsLate);
+		if (gFBStats) {
+			IOLog("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
+			    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
+			    "%u gave up; %u swaps came a refresh late themselves\n", fStatFrames, nanos / NSEC_PER_MSEC,
+			    fStatFrames * NSEC_PER_SEC / nanos, drawing / fStatFrames / NSEC_PER_USEC,
+			    waiting / fStatFrames / NSEC_PER_USEC, fStatOnBeat, fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0,
+			    fStatHeld, fStatLost, fStatSwapsLate);
+		}
 		if (recorded != NULL) {
 			/* what this frame looks like, for a run nobody watches: its average colour, and how much of it is not black */
 			uint64_t sum[3] = { 0, 0, 0 };
@@ -1821,7 +1824,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 					samples++;
 				}
 			}
-			if (samples != 0) {
+			if (gFBStats && samples != 0) {
 				IOLog("MiniIOMobileFramebuffer: this frame on average red %llu green %llu blue %llu; %u%% of it not black\n",
 				    sum[0] / samples, sum[1] / samples, sum[2] / samples, lit * 100 / samples);
 			}
@@ -1834,7 +1837,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 		fStatSwapsLate = 0;
 		for (different = 0; different < 8 && fStatSurfaces[different] != 0; different++) {
 		}
-		if (different == 8 && fStatFrames > 8) {
+		if (gFBStats && different == 8 && fStatFrames > 8) {
 			uint32_t made, freed, again;
 			uint64_t making, freeing;
 
@@ -1848,7 +1851,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 		bzero(fStatSurfaces, sizeof(fStatSurfaces));
 		fStatHeld = fStatLost = fStatOnBeat = 0;
 		fStatWaiting = fStatBeatWait = 0;
-		reportFrameTimes();
+		if (gFBStats) {
+			reportFrameTimes();
+		}
 		if (gFlicker) {
 			/* (and the run's total, which the last of these lines carries past the log's lost middle) */
 			static uint32_t flickeredAll, framesAll;

@@ -143,9 +143,20 @@ p_now_us(void)
 	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000u);
 }
 
+/* HAKIOS_PVR_PROF=1 enables the per-ioctl/per-submit profiler (off by default: it costs a
+ * clock_gettime and counters on every call, and writes lines to stderr). */
+static int
+p_prof_on(void)
+{
+	static int on = -1;
+	if (on < 0) on = getenv("HAKIOS_PVR_PROF") != NULL;
+	return on;
+}
+
 static void
 p_dump_if_due(uint64_t sub_start, uint64_t sub_end)
 {
+	if (!p_prof_on()) return;
 	uint64_t total = __atomic_add_fetch(&g_p_sub_total, 1, __ATOMIC_RELAXED);
 	if (g_p_last_sub_end != 0 && sub_start > g_p_last_sub_end) {
 		uint64_t gap = sub_start - g_p_last_sub_end;
@@ -269,7 +280,8 @@ static int
 io_call(unsigned selector, void *data, size_t size)
 {
 	size_t out_sz = size;
-	uint64_t t0 = p_now_us();
+	bool prof = p_prof_on() != 0;
+	uint64_t t0 = prof ? p_now_us() : 0, t1 = 0;
 	kern_return_t kr;
 	if (selector == 0x46u && g_tls_unmap_has_gen && size == 24u && data != NULL) {
 		struct hakios_vm_unmap_ex ex;
@@ -279,25 +291,27 @@ io_call(unsigned selector, void *data, size_t size)
 		ex.flags = 1u;
 		size_t ex_out = sizeof(ex);
 		kr = IOConnectCallStructMethod(g_conn, selector, &ex, sizeof(ex), &ex, &ex_out);
-		if (kr == 0) {
+		if (kr == 0 && prof) {
 			if (ex.flags & 2u) g_p_unmap_skip++;
 			else g_p_unmap_real++;
 		}
 	} else {
 		kr = IOConnectCallStructMethod(g_conn, selector, data, size, data, &out_sz);
-		if (selector == 0x46u && kr == 0) {
+		if (selector == 0x46u && kr == 0 && prof) {
 			g_p_unmap_real++;
 		}
 	}
-	uint64_t t1 = p_now_us();
-	if (selector < 128u) {
-		g_p_cnt[selector]++;
-		g_p_us[selector] += (t1 - t0);
+	if (prof) {
+		t1 = p_now_us();
+		if (selector < 128u) {
+			g_p_cnt[selector]++;
+			g_p_us[selector] += (t1 - t0);
+		}
 	}
 	if (selector == 0x4du && kr == 0) {
 		p_record_submit_syncobjs(data, size);
 	}
-	if (selector == 0x4du) {
+	if (selector == 0x4du && prof) {
 		p_dump_if_due(t0, t1);
 	}
 	switch (kr) {
@@ -323,7 +337,7 @@ close_bo_ex(uint32_t handle)
 	int err = io_call(0x09, &ex, sizeof(ex));
 	if (err == 0 && ex.evict_cnt > 0) {
 		uint32_t cnt = ex.evict_cnt <= 16u ? ex.evict_cnt : 16u;
-		g_p_evict += cnt;
+		if (p_prof_on()) g_p_evict += cnt;
 		pthread_mutex_lock(&g_map_lock);
 		for (uint32_t i = 0; i < cnt; i++) {
 			uint32_t eh = ex.evict[i];
@@ -512,13 +526,16 @@ hakios_drm_map(int fd, uint32_t handle, uint64_t size)
 		return (void *)-1;
 	}
 	if (handle > 0 && handle <= HAKIOS_BO_CACHE_MAX) {
-		uint64_t t0 = p_now_us();
+		bool prof = p_prof_on() != 0;
+		uint64_t t0 = prof ? p_now_us() : 0;
 		pthread_mutex_lock(&g_map_lock);
 		mach_vm_address_t cached = g_bo_va[handle];
 		if (cached != 0 && g_bo_size[handle] >= size) {
 			pthread_mutex_unlock(&g_map_lock);
-			g_p_map_hit++;
-			g_p_map_hit_us += (p_now_us() - t0);
+			if (prof) {
+				g_p_map_hit++;
+				g_p_map_hit_us += (p_now_us() - t0);
+			}
 			return (void *)(uintptr_t)cached;
 		}
 		if (cached != 0) {
@@ -534,8 +551,10 @@ hakios_drm_map(int fd, uint32_t handle, uint64_t size)
 			g_bo_size[handle] = mapped;
 		}
 		pthread_mutex_unlock(&g_map_lock);
-		g_p_map_miss++;
-		g_p_map_miss_us += (p_now_us() - t0);
+		if (prof) {
+			g_p_map_miss++;
+			g_p_map_miss_us += (p_now_us() - t0);
+		}
 		if (kr != 0) {
 			errno = ENOMEM;
 			return (void *)-1;
@@ -563,14 +582,17 @@ hakios_drm_unmap(int fd, uint32_t handle, void *address)
 		bool cached = (g_bo_va[handle] == (mach_vm_address_t)(uintptr_t)address);
 		pthread_mutex_unlock(&g_map_lock);
 		if (cached) {
-			g_p_unmap_skip++;
+			if (p_prof_on()) g_p_unmap_skip++;
 			return;
 		}
 	}
-	uint64_t t0 = p_now_us();
+	bool prof = p_prof_on() != 0;
+	uint64_t t0 = prof ? p_now_us() : 0;
 	IOConnectUnmapMemory64(g_conn, handle, mach_task_self(), (mach_vm_address_t)(uintptr_t)address);
-	g_p_unmap_real++;
-	g_p_unmap_us += (p_now_us() - t0);
+	if (prof) {
+		g_p_unmap_real++;
+		g_p_unmap_us += (p_now_us() - t0);
+	}
 }
 
 int
@@ -640,12 +662,12 @@ hakios_wait_gen(uint64_t target_gen, uint32_t poll_only, uint64_t *done_out, uin
 	req.flags = poll_only;
 	req.target_gen = target_gen;
 	size_t out_sz = sizeof(req);
-	uint64_t t0 = p_now_us();
+	bool prof = p_prof_on() != 0;
+	uint64_t t0 = prof ? p_now_us() : 0;
 	kern_return_t kr = IOConnectCallStructMethod(g_conn, HAKIOS_WAIT_SEL, &req, sizeof(req), &req, &out_sz);
-	uint64_t t1 = p_now_us();
-	if (poll_only != 2u) {
+	if (prof && poll_only != 2u) {
 		g_p_cnt[HAKIOS_WAIT_SEL]++;
-		g_p_us[HAKIOS_WAIT_SEL] += (t1 - t0);
+		g_p_us[HAKIOS_WAIT_SEL] += (p_now_us() - t0);
 	}
 	if (done_out) *done_out = req.done_gen;
 	if (cur_out) *cur_out = req.cur_gen;
@@ -672,8 +694,16 @@ hakios_drm_done_gen(void)
 {
 	uint64_t done_gen = __atomic_load_n(&g_last_done_gen, __ATOMIC_RELAXED);
 	uint64_t cur_gen = __atomic_load_n(&g_last_cur_gen, __ATOMIC_RELAXED);
+	/* done_gen is only a lower bound for pool reuse; refreshing it on every BO/RT/VMA
+	 * operation was a hidden IOConnectCall per call while the GPU was busy.  A value up
+	 * to ~0.5 ms stale is safe (it can only delay reuse of a retired BO). */
 	if (g_conn != 0 && done_gen < cur_gen) {
-		(void)hakios_wait_gen(0, 2u, &done_gen, &cur_gen);
+		static uint64_t last_query_us;
+		uint64_t now = p_now_us();
+		if (now - last_query_us >= 500u) {
+			last_query_us = now;
+			(void)hakios_wait_gen(0, 2u, &done_gen, &cur_gen);
+		}
 	}
 	return done_gen;
 }
@@ -870,6 +900,11 @@ so_wait_common(uint32_t *handles, const uint64_t *points, unsigned count, int64_
 
 	if (first && !wait_all) *first = hit_idx;
 	if (need_gen == 0) {
+		g_so_w_hit++;
+		return 0;
+	}
+	if (need_gen != UINT64_MAX &&
+	    need_gen <= __atomic_load_n(&g_last_done_gen, __ATOMIC_RELAXED)) {
 		g_so_w_hit++;
 		return 0;
 	}

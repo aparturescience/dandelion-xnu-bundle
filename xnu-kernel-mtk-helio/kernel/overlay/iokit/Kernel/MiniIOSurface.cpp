@@ -99,7 +99,7 @@ static uint64_t         gSurfaceMaking, gSurfaceFreeing;
 static uint32_t         gSurfacesMade, gSurfacesFreed;
 static uint64_t         gSurfaceLogged[2];                      /* selectors already complained about */
 /* Boot-arg surftrace=N: log the first N surfaces created (default 24). */
-static TUNABLE(uint32_t, gSurfaceTrace, "surftrace", 24);
+static TUNABLE(uint32_t, gSurfaceTrace, "surftrace", 0);
 static uint32_t         gSurfaceTraced;                         /* (a tunable is read-only after boot) */
 /*
  * Boot-arg surftrace_of=NAME: only the surfaces made by programs whose name begins with NAME count for
@@ -1799,8 +1799,8 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 		static uint32_t told;
 
 		/* (for the snapshots of the closing animation: what a reader of a whole-screen surface finds) */
-		if (told < 40 && drawn->info.width == 750 && drawn->info.height == 1624 && drawn->pixels() != NULL &&
-		    (options & kSurfaceLockReadOnly)) {
+		if (gSurfaceTrace != 0 && told < 40 && drawn->info.width == 750 && drawn->info.height == 1624 &&
+		    drawn->pixels() != NULL && (options & kSurfaceLockReadOnly)) {
 			const uint8_t * px = drawn->pixels();
 			uint32_t sum[3] = { 0, 0, 0 }, n = 0;
 

@@ -17,6 +17,7 @@
 #include <mach/vm_param.h>
 #include <sys/proc.h>
 #include <sys/systm.h>
+#include <pexpert/pexpert.h>
 
 #include "MiniIOSurface.h"
 #include "../../bsd/dev/mtk_gpu_pvr.h"
@@ -27,6 +28,7 @@ void hakios_keep(const char *format, ...) __printflike(1, 2);
 void MiniIOMobileFramebufferShow(const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
 uint32_t gPvrClients, gPvrBuffers, gPvrVmContexts, gPvrSubmits, gPvrSubmitFails, gPvrShown;
 }
+static int gPvrStats;   /* boot-arg pvr_stats=1: periodic STAT/IO lines and free-list creation log */
 
 /* Selectors matching DRM_COMMAND_BASE (0x40) + pvr_drm.h IOCTL offsets 0x00..0x0d */
 enum {
@@ -732,7 +734,7 @@ pvr_wait_ufo(struct pvr_queue_slot *q, uint32_t want_seq, uint32_t timeout_ms)
 		if ((int32_t)(cur - want_seq) >= 0) {
 			return true;
 		}
-		if (spins < 200u) {
+		if (spins < 24u) {
 			spins++;
 			delay(2);
 			continue;
@@ -817,7 +819,7 @@ hakios_pvr_wait_fence(uint64_t target_gen, uint32_t timeout_ms)
 			if ((int32_t)(*ufo - want) >= 0) {
 				break;
 			}
-			if (spins < 200u) {
+			if (spins < 24u) {
 				spins++;
 				delay(2);
 				continue;
@@ -855,6 +857,7 @@ HakiosPVR::start(IOService *provider)
 	if (!IOService::start(provider)) {
 		return false;
 	}
+	PE_parse_boot_argn("pvr_stats", &gPvrStats, sizeof(gPvrStats));
 	setProperty(kIOUserClientClassKey, "HakiosPVRUserClient");
 	setName("HakiosPVR");
 	registerService();
@@ -1770,7 +1773,7 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 		rec->fl_pa0 = fl_pa0; rec->pfn0 = pfn0; rec->pfn_last = pfn_last;
 		rec->rd0 = rd0; rec->rd_last = rd_last; rec->bad_pfn = bad_pfn;
 	}
-	if (fl->max_pages >= 64u) {
+	if (gPvrStats && fl->max_pages >= 64u) {
 		hakios_keep("HakiosPVR: FL[%u] id=%u init=%u max=%u grow=%u ready=%u cur=%u",
 		    slot_idx, fl->fw_id, fl->initial_pages, fl->max_pages,
 		    fl->grow_pages, fl->ready_pages, fl->current_pages);
@@ -2733,7 +2736,7 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 	uint64_t sub_dt = pvr_now_us() - t_enter;
 	gStatSubUs += sub_dt;
 	if (sub_dt > gIoMaxSubUs) gIoMaxSubUs = sub_dt;
-	if ((gStatSubCnt % 1000u) == 0u) {
+	if (gPvrStats && (gStatSubCnt % 1000u) == 0u) {
 		hakios_keep("HakiosPVR: STAT sub=%llu t=%llu p=%llu s=%llu avg_sub=%llu avg_wait=%llu max_wait=%llu mmu=%llu(%llu) map=%llu(%llu)",
 		    (unsigned long long)gStatSubCnt,
 		    (unsigned long long)gStatTripled,
@@ -2933,7 +2936,7 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	IOLockLock(gPvrLock);
 	uint64_t io_t0 = pvr_now_us();
 	gIoLockWaitUs += (io_t0 - io_tl0);
-	if (fRequests++ < 24u) {
+	if (gPvrStats && fRequests++ < 24u) {
 		IOLog("HakiosPVR: req %#x (%zu bytes)\n", selector, size);
 	}
 	switch (selector) {

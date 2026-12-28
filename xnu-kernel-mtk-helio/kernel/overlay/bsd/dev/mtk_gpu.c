@@ -981,7 +981,7 @@ mtk_pvr_kccb_send_async(const void *cmd88, uint32_t *slot_out)
 	uint32_t next_woff = (woff + 1u) & mask;
 
 	/* Wait briefly if ring is full */
-	for (uint32_t tries = 0; next_woff == roff && tries < 200u; tries++) {
+	for (uint32_t tries = 0; next_woff == roff && tries < 24u; tries++) {
 		delay(100);
 		__asm__ volatile("dmb ld" ::: "memory");
 		roff = r32_off(g_kccb_ctl.va, 128u);
@@ -1034,7 +1034,7 @@ mtk_pvr_kccb_send_and_wait(const void *cmd88, uint32_t *rtn_out, uint32_t timeou
 			}
 			return true;
 		}
-		if (spins < 200u) {
+		if (spins < 24u) {
 			spins++;
 			delay(5);
 			continue;

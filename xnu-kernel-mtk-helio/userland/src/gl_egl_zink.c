@@ -55,11 +55,14 @@ egl_init_once(void)
 	}
 	g_inited = 1;
 	setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 0);
-	char cache_dir[64];
-	snprintf(cache_dir, sizeof(cache_dir), "/private/var/tmp/mesa_cache_%u", (unsigned)getuid());
-	mkdir(cache_dir, 0755);
+	char cache_dir[96];
+	snprintf(cache_dir, sizeof(cache_dir), "/private/var/mobile/Library/Caches/mesa_cache_%u", (unsigned)getuid());
+	if (mkdir(cache_dir, 0755) != 0 && access(cache_dir, R_OK | W_OK | X_OK) != 0) {
+		snprintf(cache_dir, sizeof(cache_dir), "/private/var/tmp/mesa_cache_%u", (unsigned)getuid());
+		mkdir(cache_dir, 0755);
+	}
 	setenv("MESA_SHADER_CACHE_DIR", cache_dir, 0);
-	setenv("MESA_SHADER_CACHE_MAX_SIZE", "64M", 0);
+	setenv("MESA_SHADER_CACHE_MAX_SIZE", "16M", 0);
 	setenv("LIBGL_ALWAYS_SOFTWARE", "0", 0);
 	setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 0);
 

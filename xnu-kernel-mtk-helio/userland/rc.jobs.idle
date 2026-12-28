@@ -1,0 +1,2 @@
+# Release boot job list: no test programs, no background benchmarks.
+# Boot-time diagnostics are opt-in with RC_JOBS=rc.jobs (or rc.jobs.fps etc.).
