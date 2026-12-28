@@ -1,0 +1,37 @@
+
+
+===== XNU boot: eMMC log =====
+board: dandelion (Xiaomi Redmi 9A (M2006C3LC), mt6765): emmc-msdc touch-nt36525b keys-mt6357
+mtk_gpu: pre SPM 0x434c/0x434c, MFG mux=1 gate=0, MFGPLL en=1 (459 MHz), VCORE=800 mV
+mtk_gpu: PowerVR Rogue ALIVE! BVNC 22.87.104.18 (CORE_ID=0x8470000 @ 650 MHz, VCORE=800 mV)
+cpufreq: AP_PLL_CON3=0x1e PLLON_CON0=0x3fffffff PLLON_CON1=0xbc0fff MCU MP0=0x10a00(src=1 div=0) MP1=0xaff(src=1 div=0)
+cpufreq: cluster 0 at 1499 MHz (CON0 0x191 CON1 0x811cd89d PWR 0x80000001), cluster 1 at 919 MHz (CON0 0x191 CON1 0x111b13b PWR 0x80000001), Vproc step 45 (800 mV), VSRAM step 61 (900 mV)
+mtk_gpu: MIPS FW BOOTED! started=1 stage=0 ts=1948 ddk=65553.6976702 (PT=0x4bfdc000 wimg=0x6 par=0x440000004bfdcb00)
+mtk_gpu: Stage 3A OK! 16K MMU + KCCB_CMD_MMUCACHE passed (cmds=3 irqs=4 masked=0 attached=1)
+HakiosPVR: IOService registered (PowerVR GE8320 ready for userland)
+panic(cpu 0 caller 0xfffffff0083eb9d0): Kernel instruction fetch abort at pc 0x9bbffbf007e14558, lr 0x9bbffbf007e14558 (saved state: 0xfffffffa9a4a3a70)
+	  x0:  0x000000000fa9b667 x1:  0x00000000000f4240  x2:  0xfffffffa9a4a3d98  x3:  0x0000000000003b35
+	  x4:  0x000000000fa7b990 x5:  0x000000000001fbd0  x6:  0x0000000000000000  x7:  0x0000000000000009
+	  x8:  0x000000000fadae07 x9:  0x0000000000000000  x10: 0x000000000fa9b667  x11: 0x0000000000000000
+	  x12: 0xffffffffc4653600 x13: 0x0000000000000000  x14: 0x0000000000000000  x15: 0x00000000aaaaaaab
+	  x16: 0x00000000ff70ffff x17: 0xffffffe000000000  x18: 0x0000000001004000  x19: 0x0000000000000220
+	  x20: 0xfffffff000000014 x21: 0x00000000811cd89d  x22: 0x0000000000133b13  x23: 0x0000000080133b13
+	  x24: 0x0000000000133b13 x25: 0x0000000080133b13  x26: 0x0000000000000397  x27: 0x000000000000003d
+	  x28: 0xfffffff0087de000 fp:  0xfffffffa9a4a3e40  lr:  0x9bbffbf007e14558  sp:  0xfffffffa9a4a3dc0
+	  pc:  0x9bbffbf007e14558 cpsr: 0x00000204         esr: 0x86000004          far: 0x9bbffbf007e14558
+
+Original panic string:
+panic(cpu 0 caller 0xfffffff0083eb9d0): Kernel instruction fetch abort at pc 0x9bbffbf007e14558, lr 0x9bbffbf007e14558 (saved state: 0xfffffffa9a4a3a70)
+	  x0:  0x000000000fa9b667 x1:  0x00000000000f4240  x2:  0xfffffffa9a4a3d98  x3:  0x0000000000003b35
+	  x4:  0x000000000fa7b990 x5:  0x000000000001fbd0  x6:  0x0000000000000000  x7:  0x0000000000000009
+	  x8:  0x000000000fadae07 x9:  0x0000000000000000  x10: 0x000000000fa9b667  x11: 0x0000000000000000
+	  x12: 0xffffffffc4653600 x13: 0x0000000000000000  x14: 0x0000000000000000  x15: 0x00000000aaaaaaab
+	  x16: 0x00000000ff70ffff x17: 0xffffffe000000000  x18: 0x0000000001004000  x19: 0x0000000000000220
+	  x20: 0xfffffff000000014 x21: 0x00000000811cd89d  x22: 0x0000000000133b13  x23: 0x0000000080133b13
+	  x24: 0x0000000000133b13 x25: 0x0000000080133b13  x26: 0x0000000000000397  x27: 0x000000000000003d
+	  x28: 0xfffffff0087de000 fp:  0xfffffffa9a4a3e40  lr:  0x9bbffbf007e14558  sp:  0xfffffffa9a4a3dc0
+	  pc:  0x9bbffbf007e14558 cpsr: 0x00000204         esr: 0x86000004          far: 0x9bbffbf007e14558
+
+handshake structure not initialized
+
+Please go to https://panic.apple.com to report this panic

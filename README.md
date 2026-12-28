@@ -6,12 +6,16 @@ This project ports Apple's open-source XNU kernel (`xnu-8796`, iOS 16 generation
 
 **UniXNU / Mu-Silicium UEFI has been removed.** This repository now uses the standalone **HakiOS-only U-Boot + bare-metal shim** boot stack (`u-boot/`, `shim/`, `dtb/`, `tools/`, `scripts/`, `build_all.sh`) and includes the **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) GPU driver** (`HakiosPVR`, `mtk_gpu.c`, `mesa-pvr/`).
 
+## Current status and handoff (2026-12-28)
+
+The device boots to SpringBoard with 8 cores and Zink rendering, but there is an active blocker: the PowerVR firmware heap is exhausted after ~1–2 minutes of SpringBoard because HWRT datasets / free lists / BOs are never released (`pools hwrt=456 fl=458 ... bo=3811 hwrtPool=0 fwPages=3821` → `sel=0x4b`, `vkEndCommandBuffer failed`, then JETSAM). Screen FPS is therefore not measured yet. Full state, constraints, evidence, build/deploy commands and next steps: [`docs/handoff/HANDOFF_CURRENT.md`](docs/handoff/HANDOFF_CURRENT.md), logs in `docs/handoff/logs/`, optimization history in [`docs/handoff/PERF_NOTES.md`](docs/handoff/PERF_NOTES.md).
+
 ## What works
 
 | Area | State |
 | --- | --- |
 | Boot | Stock Redmi 9A LK → `u-boot/prebuilt/boot-uboot-hakios.img` → bare-metal `shim/` → `/cache/hakios/dandelion.payload` (`XNU` + `ADT` + `DTB`). **No UniXNU, no UEFI.** |
-| CPU | `cpus=8`: cluster 0 `4×2000 MHz` (POSDIV=/1, fallback 1900) and cluster 1 `4×1500 MHz` via `mtk_cpufreq=3`, Vproc 993.75 mV / VSRAM 1093.75 mV (matches the working Android recovery OPP table). LK left the ARMPLL hardware-control bits set, which made `ARMPLL_CON1` writes read-only; XNU now clears `PLLON_CON0/1` as the MTK clock driver does. `fb_stats=1` is currently enabled for FPS measurement |
+| CPU | `cpus=8`: cluster 0 `4×1900 MHz` and cluster 1 `4×1500 MHz` via `mtk_cpufreq=3` (both with `POSDIV=/2`; a live switch to `POSDIV=0` panics), Vproc 993.75 mV / VSRAM 1093.75 mV (matches the working Android recovery OPP table). LK left the ARMPLL hardware-control bits set, which made `ARMPLL_CON1` writes read-only; XNU now clears `PLLON_CON0/1` as the MTK clock driver does. DTB marks cluster 1 `small-core`, and `fb_stats=1` is currently enabled for FPS measurement |
 | Memory | **~1.66 GiB (`1632 MB`) usable RAM** (out of 2 GiB), 16K pages, `vm_compressor=2` |
 | GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` + Mesa 26.3.2 Vulkan + Zink (`mesa-pvr/`). Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=0`) with async display-fence pipelining, per-point timeline syncobj ring, GPU retirement fences on BO/RT pools, and fence-aware `kPvrVmUnmap` |
 | Storage | eMMC host (MSDC0); read-only APFS root (`system.apfs`) on `xnusys`; embedded `root.apfs` on `/dev/md1` mounted at `/hakios`; persistent `/private/var` via `var_store=1` |
@@ -52,8 +56,8 @@ LK (stock Redmi 9A bootloader, unlocked)
 
 | Boot-arg | Effect |
 | --- | --- |
-| `cpus=8` | All 8 cores: cluster 0 (2000 MHz) + cluster 1 (1500 MHz) |
-| `mtk_cpufreq=3` | Cluster 0 2000 MHz, cluster 1 1500 MHz, Vproc 993.75 mV / VSRAM 1093.75 mV |
+| `cpus=8` | All 8 cores: cluster 0 (1900 MHz) + cluster 1 (1500 MHz) |
+| `mtk_cpufreq=3` | Cluster 0 1900 MHz, cluster 1 1500 MHz (`POSDIV=/2`), Vproc 993.75 mV / VSRAM 1093.75 mV |
 | `mtk_gpu=3` | Enable PowerVR GE8320 @ `650 MHz` |
 | `fb_zero=1 fb_beat=0` | Zero-copy `OVL0` direct scanout with immediate async fence flip |
 | `var_store=1` | Persistent `/private/var` archive store on eMMC |
@@ -200,6 +204,7 @@ python3 xnu-kernel-mtk-helio/tools/xnulog.py xnulog.bin xnulog.txt
 | `meta/xnu-8796-hakios-git/` | Git data of the assembled XNU source tree; `bootstrap.sh` restores `xnu-8796-hakios/` |
 | `extras/dandelion-kernel.adt` | Device tree blob used in the ESP image |
 | `bootstrap.sh`, `build-dandelion.sh`, `repack-esp.sh`, `pull-xnulog.sh` | Restore, build, repack and log-pull entry points |
+| `docs/handoff/` | Current handoff (`HANDOFF_CURRENT.md`), performance notes and saved boot logs |
 
 Not in git: `xnu-kernel-mtk-helio/userland/system.apfs`, the fetched `xnu-kernel-mtk-helio/system/` files, `backup/`, `build/`, `out/`, `xnu-8796-hakios/BUILD/`, and the `mu-silicium/` UEFI source tree (the ready `boot-uefi.img` is in `prebuilt/`). They contain Apple's files, large build products or phone data.
 
@@ -223,7 +228,7 @@ The dandelion board file is `xnu-kernel-mtk-helio/devices/dandelion/board.toml` 
 - SoC: MediaTek Helio G25 (MT6762G / MT6765), eight Cortex-A53 cores, 2 GB RAM, 720×1600 panel.
 - eMMC: MSDC0 at `0x11230000`. `boot` is 64 MiB; `esp` is 4608 MiB with only its first 64 MiB formatted as FAT and a 10 MiB `xnulog` partition at the end; `userdata` is about 12.7 GiB with `system.apfs` at its start.
 - GICv3: distributor `0x0c000000`, redistributor `0x0c100000`; 13 MHz architectural timer; PSCI through `smc`.
-- Display: software framebuffer and zero-copy OVL0 scanout (`fb_zero=1`); the PowerVR GE8320 is not started.
+- Display: software framebuffer and zero-copy OVL0 scanout (`fb_zero=1`); with `mtk_gpu=3` the PowerVR GE8320 runs the MIPS firmware and Mesa Zink renders through `HakiosPVR` (software fallback with `gl=0` is kept).
 - Touch: Novatek NT36525B on SPI3 with the HELITAI panel firmware in `nt36525b_hlt.h`.
 - Buttons: MT6357 top-status power/home keys and the keypad matrix for volume keys.
 
