@@ -231,37 +231,32 @@ static void cpufreq_set(uint32_t how) {
 	mmio_write(g_apmixed, PLLON_CON1, mmio_read(g_apmixed, PLLON_CON1) & 0x01041041u);
 
 	/*
-	 * Cluster 0: 2001 MHz is reachable with POSDIV=/1 (posdiv bits 0) and a
-	 * 2000 MHz VCO (within the 3800 MHz PLL limit).  If the hardware refuses
-	 * posdiv 0, fall back to the proven 1900 MHz with POSDIV=/2.
-	 * Cluster 1: 1500 MHz with POSDIV=/2 and 3000 MHz VCO.
+	 * Keep POSDIV=/2 on both clusters (bits 26:24 = 1).  Writing POSDIV=0
+	 * while the CPUs are running glitches the clock (the divider takes effect
+	 * before PCW_CHG latches the new DDS -> a transient ~3 GHz -> panic), so
+	 * cluster 0 stays at the proven 1900 MHz (VCO 3800) and cluster 1 goes to
+	 * 1500 MHz (VCO 3000).  Both only change the DDS value with PCW_CHG.
 	 */
-	uint32_t c0_after;
-	if (how >= 3u) {
-		c0_after = pll_set_posdiv(ARMPLL_L_CON1, 2000u, 0u);
-		if (((c0_after >> 24) & 7u) != 0u || pll_mhz(c0_after) < 1950u || pll_mhz(c0_after) > 2050u) {
-			uint32_t fb = pll_set_posdiv(ARMPLL_L_CON1, 1900u, 1u);
-			hakios_keep("cpufreq: cluster 0 posdiv0 rejected (read %u MHz), fallback %u MHz",
-			    pll_mhz(c0_after), pll_mhz(fb));
-			c0_after = fb;
-		}
-	} else {
-		c0_after = pll_set_posdiv(ARMPLL_L_CON1, 1800u, 1u);
-	}
+	uint32_t c0_after = pll_set_posdiv(ARMPLL_L_CON1, (how >= 3u) ? 1900u : 1800u, 1u);
 	uint32_t c1_after = pll_set_posdiv(ARMPLL_CON1, 1500u, 1u);
 
-	/* Make sure both MCU clusters select their ARM PLL with DIV/1 (8). */
+	/* Only touch MCUCFG if a cluster's clock source is not its ARM PLL; LK
+	 * already leaves src=1 and the divider /1 (field value 0) on this phone. */
 	if (g_mcucfg != 0) {
 		uint32_t mp0 = mmio_read(g_mcucfg, MCUCFG_MP0_CFG);
 		uint32_t mp1 = mmio_read(g_mcucfg, MCUCFG_MP1_CFG);
-		uint32_t want0 = (mp0 & ~((3u << 9) | (0x1fu << 17))) | (1u << 9) | (8u << 17);
-		uint32_t want1 = (mp1 & ~((3u << 9) | (0x1fu << 17))) | (1u << 9) | (8u << 17);
-		if (want0 != mp0) mmio_write(g_mcucfg, MCUCFG_MP0_CFG, want0);
-		if (want1 != mp1) mmio_write(g_mcucfg, MCUCFG_MP1_CFG, want1);
+		if (((mp0 >> 9) & 3u) != 1u) {
+			uint32_t want0 = (mp0 & ~(3u << 9)) | (1u << 9);
+			mmio_write(g_mcucfg, MCUCFG_MP0_CFG, want0);
+		}
+		if (((mp1 >> 9) & 3u) != 1u) {
+			uint32_t want1 = (mp1 & ~(3u << 9)) | (1u << 9);
+			mmio_write(g_mcucfg, MCUCFG_MP1_CFG, want1);
+		}
 		keys_wait_ms(1);
 		hakios_keep("cpufreq: MCUCFG MP0 %#x->%#x (src=%u div=%u), MP1 %#x->%#x (src=%u div=%u)",
-		    mp0, mmio_read(g_mcucfg, MCUCFG_MP0_CFG), (want0 >> 9) & 3u, (want0 >> 17) & 0x1fu,
-		    mp1, mmio_read(g_mcucfg, MCUCFG_MP1_CFG), (want1 >> 9) & 3u, (want1 >> 17) & 0x1fu);
+		    mp0, mmio_read(g_mcucfg, MCUCFG_MP0_CFG), (mmio_read(g_mcucfg, MCUCFG_MP0_CFG) >> 9) & 3u, (mmio_read(g_mcucfg, MCUCFG_MP0_CFG) >> 17) & 0x1fu,
+		    mp1, mmio_read(g_mcucfg, MCUCFG_MP1_CFG), (mmio_read(g_mcucfg, MCUCFG_MP1_CFG) >> 9) & 3u, (mmio_read(g_mcucfg, MCUCFG_MP1_CFG) >> 17) & 0x1fu);
 	}
 
 	{
