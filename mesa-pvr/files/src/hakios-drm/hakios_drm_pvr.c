@@ -696,13 +696,29 @@ hakios_drm_done_gen(void)
 	uint64_t cur_gen = __atomic_load_n(&g_last_cur_gen, __ATOMIC_RELAXED);
 	/* done_gen is only a lower bound for pool reuse; refreshing it on every BO/RT/VMA
 	 * operation was a hidden IOConnectCall per call while the GPU was busy.  A value up
-	 * to ~0.5 ms stale is safe (it can only delay reuse of a retired BO). */
+	 * to ~0.5 ms stale is safe (it can only delay reuse of a retired BO).  Hot paths
+	 * that find a busy pool candidate call hakios_drm_done_gen_fresh() and retry. */
 	if (g_conn != 0 && done_gen < cur_gen) {
 		static uint64_t last_query_us;
 		uint64_t now = p_now_us();
 		if (now - last_query_us >= 500u) {
 			last_query_us = now;
 			(void)hakios_wait_gen(0, 2u, &done_gen, &cur_gen);
+		}
+	}
+	return done_gen;
+}
+
+uint64_t
+hakios_drm_done_gen_fresh(void)
+{
+	uint64_t done_gen = __atomic_load_n(&g_last_done_gen, __ATOMIC_RELAXED);
+	uint64_t cur_gen = __atomic_load_n(&g_last_cur_gen, __ATOMIC_RELAXED);
+	if (g_conn != 0 && done_gen < cur_gen) {
+		uint64_t done = done_gen, cur = cur_gen;
+		if (hakios_wait_gen(0, 2u, &done, &cur) == 0) {
+			done_gen = done;
+			cur_gen = cur;
 		}
 	}
 	return done_gen;

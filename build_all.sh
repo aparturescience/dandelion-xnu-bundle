@@ -158,7 +158,7 @@ print(f"wrote {sys.argv[4]} ({len(out)} bytes, product={len(product.props)} prop
 EOF
 
 echo "=== [4/4] Packing dandelion.payload (XNU 8796 MT6765 + 1.66 GiB RAM + BOE Dijing + eMMC var_store, 16K pages) ==="
-CMDLINE='debug=8 vm_compressor=2 xnu_fb_keep_ttbr0 xnu_panic_hold=1 cpus=4 launchdsuffix=release rd=md0 xnu_standalone_no_trust_cache=1 emmc_root=1 emmc_partition=xnusys hakios_board=dandelion xnu_allow_unverified_root=1 fbscale=2 fb_filter=0 fb_threads=4 fb_beat=0 mtk_cpufreq=3 fb_zero=1 emmc_log_clear=1 var_store=1 mtk_gpu=3 glblit=0'
+CMDLINE='debug=8 vm_compressor=2 xnu_fb_keep_ttbr0 xnu_panic_hold=1 cpus=8 launchdsuffix=release rd=md0 xnu_standalone_no_trust_cache=1 emmc_root=1 emmc_partition=xnusys hakios_board=dandelion xnu_allow_unverified_root=1 fbscale=2 fb_filter=0 fb_threads=4 fb_beat=0 mtk_cpufreq=3 fb_zero=1 emmc_log_clear=1 var_store=1 mtk_gpu=3 glblit=0 fb_stats=1'
 python3 "$ANGEL/tools/mkpayload.py" \
     "$KERNEL" \
     "$OUT/dandelion-hakios.adt" \

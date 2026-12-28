@@ -668,7 +668,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
    gnu_symbol_visibility : 'hidden',
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 --- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c	2026-12-28 12:28:23.372652399 +0400
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c	2026-12-28 12:59:00.417763075 +0400
 @@ -28,6 +28,7 @@
  #include <stdbool.h>
  #include <stddef.h>
@@ -721,6 +721,45 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
     if (result != VK_SUCCESS)
        return result;
+@@ -1086,26 +1093,23 @@
+    for (uint32_t i = 0; i < load_op_state->load_op_count; i++) {
+       const struct pvr_load_op *load_op = &load_op_state->load_ops[i];
+       uint32_t view_index = load_op->view_indices[0];
+-      uint64_t *pds_reg_values;
++      struct pvr_pds_upload load_op_program;
+       VkResult result;
+ 
+-      pds_reg_values = view_state->view[view_index].pds_bgnd_reg_values;
+-      result =
+-         pvr_load_op_state_data_create_and_upload_for_view(cmd_buffer,
+-                                                           load_op,
+-                                                           view_index,
+-                                                           pds_reg_values);
++      /* Both the normal graphics job and the partial-render job refer to the same
++       * load-op constants/PDS data; upload it once and pack the two register
++       * snapshots from the same upload. */
++      result = pvr_load_op_data_create_and_upload(cmd_buffer,
++                                                  load_op,
++                                                  view_index,
++                                                  &load_op_program);
+       if (result != VK_SUCCESS)
+          return result;
+ 
+-      pds_reg_values = view_state->view[view_index].pr_pds_bgnd_reg_values;
+-      result =
+-         pvr_load_op_state_data_create_and_upload_for_view(cmd_buffer,
+-                                                           load_op,
+-                                                           view_index,
+-                                                           pds_reg_values);
+-      if (result != VK_SUCCESS)
+-         return result;
++      pvr_pds_bgnd_pack_state(load_op, &load_op_program,
++                              view_state->view[view_index].pds_bgnd_reg_values);
++      pvr_pds_bgnd_pack_state(load_op, &load_op_program,
++                              view_state->view[view_index].pr_pds_bgnd_reg_values);
+    }
+ 
+    return VK_SUCCESS;
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
 --- a/src/imagination/vulkan/pvr_arch_device.c	2026-12-09 18:19:27.000000000 +0400
 +++ b/src/imagination/vulkan/pvr_arch_device.c	2026-12-25 21:40:11.208568475 +0400
@@ -1046,7 +1085,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        return result;
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_bo.c b/src/imagination/vulkan/pvr_bo.c
 --- a/src/imagination/vulkan/pvr_bo.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_bo.c	2026-12-28 12:27:31.837175294 +0400
++++ b/src/imagination/vulkan/pvr_bo.c	2026-12-28 12:54:17.897068587 +0400
 @@ -27,7 +27,13 @@
  #include <assert.h>
  #include <limits.h>
@@ -1061,7 +1100,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  #include <stdio.h>
  #include <vulkan/vulkan.h>
  
-@@ -131,10 +137,65 @@
+@@ -131,10 +137,67 @@
     return VK_SUCCESS;
  }
  
@@ -1075,11 +1114,13 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +#ifdef __APPLE__
 +extern uint64_t hakios_drm_cur_gen(void);
 +extern uint64_t hakios_drm_done_gen(void);
++extern uint64_t hakios_drm_done_gen_fresh(void);
 +extern void hakios_drm_set_unmap_gen(uint64_t gen);
 +extern void hakios_drm_clear_unmap_gen(void);
 +#else
 +static inline uint64_t hakios_drm_cur_gen(void) { return 0; }
 +static inline uint64_t hakios_drm_done_gen(void) { return 0; }
++static inline uint64_t hakios_drm_done_gen_fresh(void) { return 0; }
 +static inline void hakios_drm_set_unmap_gen(uint64_t gen) { (void)gen; }
 +static inline void hakios_drm_clear_unmap_gen(void) {}
 +#endif
@@ -1127,7 +1168,58 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     if (likely(!store))
        return;
  
-@@ -345,8 +406,84 @@
+@@ -321,6 +384,50 @@
+    vk_free(&device->vk.alloc, ptr);
+ }
+ 
++/* Caller holds g_bo_pool_lock.  busy_out is set when a matching entry exists but
++ * its retirement generation is newer than done_gen (so a fresh done_gen query may
++ * allow reuse instead of allocating a new kernel BO). */
++static struct pvr_bo *
++pvr_bo_pool_take_locked(struct pvr_device *device,
++                        struct pvr_winsys_heap *heap,
++                        uint64_t req_size,
++                        uint64_t alignment,
++                        uint64_t flags,
++                        bool want_map,
++                        uint64_t done_gen,
++                        bool *busy_out)
++{
++   struct pvr_bo *hit = NULL;
++   bool busy = false;
++
++   for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
++      struct pvr_bo *cand = g_bo_pool[i].bo;
++      if (cand == NULL ||
++          cand->device != device ||
++          cand->heap != heap ||
++          cand->alloc_flags != flags ||
++          cand->bo == NULL ||
++          (want_map ? cand->bo->map == NULL : cand->bo->map != NULL) ||
++          cand->bo->size != req_size ||
++          cand->vma == NULL ||
++          (cand->vma->dev_addr.addr & (alignment - 1ULL)) != 0)
++         continue;
++      if (g_bo_pool[i].retire_gen > done_gen) {
++         busy = true;
++         continue;
++      }
++      hit = cand;
++      g_bo_pool_bytes -= req_size;
++      g_bo_pool[i].bo = NULL;
++      g_bo_pool[i].lru = 0;
++      g_bo_pool[i].retire_gen = 0;
++      break;
++   }
++   if (busy_out)
++      *busy_out = busy;
++   return hit;
++}
++
+ /**
+  * \brief Helper interface to allocate a GPU buffer and map it to both host and
+  * device virtual memory. Host mapping is conditional and is controlled by
+@@ -345,8 +452,74 @@
                        uint64_t flags,
                        struct pvr_bo **const pvr_bo_out)
  {
@@ -1140,29 +1232,19 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +   if ((flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED || flags == 0) &&
 +       req_size <= PVR_BO_POOL_MAX_SINGLE) {
 +      bool want_map = (flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED);
++      bool busy = false;
 +      uint64_t done_gen = hakios_drm_done_gen();
 +      pthread_mutex_lock(&g_bo_pool_lock);
-+      for (uint32_t i = 0; i < PVR_BO_POOL_SLOTS; i++) {
-+         struct pvr_bo *cand = g_bo_pool[i].bo;
-+         if (cand != NULL &&
-+             g_bo_pool[i].retire_gen <= done_gen &&
-+             cand->device == device &&
-+             cand->heap == heap &&
-+             cand->alloc_flags == flags &&
-+             cand->bo != NULL &&
-+             (want_map ? cand->bo->map != NULL : cand->bo->map == NULL) &&
-+             cand->bo->size == req_size &&
-+             cand->vma != NULL &&
-+             (cand->vma->dev_addr.addr & (alignment - 1ULL)) == 0) {
-+            pvr_bo = cand;
-+            g_bo_pool_bytes -= req_size;
-+            g_bo_pool[i].bo = NULL;
-+            g_bo_pool[i].lru = 0;
-+            g_bo_pool[i].retire_gen = 0;
-+            break;
-+         }
-+      }
++      pvr_bo = pvr_bo_pool_take_locked(device, heap, req_size, alignment,
++                                       flags, want_map, done_gen, &busy);
 +      pthread_mutex_unlock(&g_bo_pool_lock);
++      if (pvr_bo == NULL && busy) {
++         done_gen = hakios_drm_done_gen_fresh();
++         pthread_mutex_lock(&g_bo_pool_lock);
++         pvr_bo = pvr_bo_pool_take_locked(device, heap, req_size, alignment,
++                                          flags, want_map, done_gen, &busy);
++         pthread_mutex_unlock(&g_bo_pool_lock);
++      }
 +      if (pvr_bo != NULL) {
 +         static int bop_prof = -1;
 +         if (bop_prof < 0)
@@ -1213,7 +1295,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
     pvr_bo = pvr_bo_alloc_bo(device);
     if (!pvr_bo) {
-@@ -354,6 +491,9 @@
+@@ -354,6 +527,9 @@
        goto err_out;
     }
  
@@ -1223,7 +1305,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     pvr_bo->ref_count = 1;
  
     result = device->ws->ops->buffer_create(device->ws,
-@@ -467,20 +607,12 @@
+@@ -467,20 +643,12 @@
   *
   * \sa #pvr_bo_alloc()
   */
@@ -1245,7 +1327,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     device->ws->ops->vma_unmap(pvr_bo->vma);
     device->ws->ops->heap_free(pvr_bo->vma);
  
-@@ -492,6 +624,103 @@
+@@ -492,6 +660,103 @@
     pvr_bo_free_bo(device, pvr_bo);
  }
  
@@ -1860,7 +1942,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     }
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_rt_dataset.c b/src/imagination/vulkan/pvr_rt_dataset.c
 --- a/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-26 11:51:43.332703432 +0400
++++ b/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-28 12:59:22.110096108 +0400
 @@ -6,6 +6,8 @@
  
  #include "pvr_rt_dataset.h"
@@ -1870,7 +1952,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  #include "pvr_device.h"
  #include "pvr_free_list.h"
  
-@@ -60,7 +62,31 @@
+@@ -60,7 +62,33 @@
     rt_dataset->vheap_rtc_bo = NULL;
  }
  
@@ -1878,15 +1960,17 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +#ifdef __APPLE__
 +extern uint64_t hakios_drm_cur_gen(void);
 +extern uint64_t hakios_drm_done_gen(void);
++extern uint64_t hakios_drm_done_gen_fresh(void);
 +#else
 +static inline uint64_t hakios_drm_cur_gen(void) { return 0; }
 +static inline uint64_t hakios_drm_done_gen(void) { return 0; }
++static inline uint64_t hakios_drm_done_gen_fresh(void) { return 0; }
 +#endif
 +
 +#include <stdio.h>
 +#include <unistd.h>
 +
-+#define PVR_RT_POOL_MAX 256u
++#define PVR_RT_POOL_MAX 48u
 +
 +struct pvr_rt_pool_ent {
 +   struct pvr_rt_dataset *ds;
@@ -1903,12 +1987,57 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  {
     struct pvr_device *device = rt_dataset->device;
  
-@@ -74,3 +100,115 @@
+@@ -74,3 +102,151 @@
  
     vk_free(&device->vk.alloc, rt_dataset);
  }
 +
 +static uint32_t g_rt_miss_log;
++
++static struct pvr_rt_dataset *
++pvr_rt_pool_take_locked(struct pvr_device *device,
++                        uint32_t width,
++                        uint32_t height,
++                        uint32_t samples,
++                        uint32_t layers,
++                        uint64_t done_gen,
++                        uint32_t *busy_match_out,
++                        uint32_t *used_cnt_out)
++{
++   struct pvr_rt_dataset *hit = NULL;
++   uint32_t busy_match = 0, used_cnt = 0;
++
++   for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
++      struct pvr_rt_dataset *ds = g_rt_pool[i].ds;
++      if (ds == NULL)
++         continue;
++      used_cnt++;
++      if (ds->device == device &&
++          ds->global_free_list == device->global_free_list &&
++          ds->width == width &&
++          ds->height == height &&
++          ds->samples == samples &&
++          ds->layers == layers &&
++          !ds->need_frag) {
++         if (g_rt_pool[i].retire_gen <= done_gen) {
++            hit = ds;
++            g_rt_pool[i].ds = NULL;
++            g_rt_pool[i].lru = 0;
++            g_rt_pool[i].retire_gen = 0;
++            /* keep scanning for usage statistics only when tracing */
++            if (busy_match_out && *busy_match_out)
++               break;
++         } else {
++            busy_match++;
++         }
++      }
++   }
++   if (busy_match_out)
++      *busy_match_out = busy_match;
++   if (used_cnt_out)
++      *used_cnt_out = used_cnt;
++   return hit;
++}
 +
 +struct pvr_rt_dataset *
 +pvr_rt_dataset_pool_get(struct pvr_device *device,
@@ -1925,29 +2054,20 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +
 +   uint64_t done_gen = hakios_drm_done_gen();
 +   pthread_mutex_lock(&g_rt_pool_lock);
-+   for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
-+      struct pvr_rt_dataset *ds = g_rt_pool[i].ds;
-+      if (ds != NULL) {
-+         used_cnt++;
-+         if (ds->device == device &&
-+             ds->global_free_list == device->global_free_list &&
-+             ds->width == width &&
-+             ds->height == height &&
-+             ds->samples == samples &&
-+             ds->layers == layers &&
-+             !ds->need_frag) {
-+            if (g_rt_pool[i].retire_gen <= done_gen) {
-+               hit = ds;
-+               g_rt_pool[i].ds = NULL;
-+               g_rt_pool[i].lru = 0;
-+               g_rt_pool[i].retire_gen = 0;
-+               break;
-+            }
-+            busy_match++;
-+         }
-+      }
-+   }
++   hit = pvr_rt_pool_take_locked(device, width, height, samples, layers,
++                                 done_gen, &busy_match, &used_cnt);
 +   pthread_mutex_unlock(&g_rt_pool_lock);
++
++   /* If matching datasets existed but looked busy because the cached done_gen was
++    * stale, refresh it once and retry instead of creating another RT dataset (which
++    * would pin another HWRT dataset and free list in the GPU firmware heap). */
++   if (hit == NULL && busy_match != 0) {
++      done_gen = hakios_drm_done_gen_fresh();
++      pthread_mutex_lock(&g_rt_pool_lock);
++      hit = pvr_rt_pool_take_locked(device, width, height, samples, layers,
++                                    done_gen, &busy_match, &used_cnt);
++      pthread_mutex_unlock(&g_rt_pool_lock);
++   }
 +
 +   if (hit == NULL && g_rt_miss_log < 0u) {
 +      g_rt_miss_log++;

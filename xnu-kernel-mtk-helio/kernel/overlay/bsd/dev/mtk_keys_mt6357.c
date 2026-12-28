@@ -36,6 +36,12 @@ extern void hakios_keep(const char *format, ...) __printflike(1, 2);
 #define ARMPLL_L_CON0 0x21cu
 #define ARMPLL_L_CON1 0x220u
 #define ARMPLL_L_PWR_CON0 0x228u
+#define AP_PLL_CON3 0x0cu
+#define PLLON_CON0 0x44u
+#define PLLON_CON1 0x48u
+#define MCUCFG_PA_DEFAULT 0x10200000u
+#define MCUCFG_MP0_CFG 0x7a0u  /* cpu0-3: [10:9] src (1=ARMPLL_L), [21:17] div (8=/1,10=/2,11=/4) */
+#define MCUCFG_MP1_CFG 0x7a4u  /* cpu4-7: [10:9] src (1=ARMPLL),   [21:17] div */
 #define MT6357_VPROC_ELR0 0x14aau
 #define MT6357_VPROC_DBG0 0x14a2u
 #define MT6357_VSRAM_CON0 0x19fau
@@ -46,6 +52,7 @@ struct key_state { bool stable; bool usable; unsigned agree; };
 static vm_offset_t g_kpd;
 static vm_offset_t g_pwrap;
 static vm_offset_t g_apmixed;
+static vm_offset_t g_mcucfg;
 static int g_keys_wait_channel;
 static bool g_pmic_fail_logged;
 static inline uint32_t mmio_read(vm_offset_t base, uint32_t offset) { return *(volatile uint32_t *)(base + offset); }
@@ -138,6 +145,15 @@ static void cpufreq_set(uint32_t how) {
 	if (g_apmixed == 0) { hakios_keep("cpufreq: no APMIXED block; left as it is"); return; }
 	c0 = mmio_read(g_apmixed, ARMPLL_L_CON1);
 	c1 = mmio_read(g_apmixed, ARMPLL_CON1);
+	uint32_t pll3_before = mmio_read(g_apmixed, AP_PLL_CON3);
+	uint32_t pllon0_before = mmio_read(g_apmixed, PLLON_CON0);
+	uint32_t pllon1_before = mmio_read(g_apmixed, PLLON_CON1);
+	uint32_t mp0_before = g_mcucfg ? mmio_read(g_mcucfg, MCUCFG_MP0_CFG) : 0u;
+	uint32_t mp1_before = g_mcucfg ? mmio_read(g_mcucfg, MCUCFG_MP1_CFG) : 0u;
+	hakios_keep("cpufreq: AP_PLL_CON3=%#x PLLON_CON0=%#x PLLON_CON1=%#x MCU MP0=%#x(src=%u div=%u) MP1=%#x(src=%u div=%u)",
+	    pll3_before, pllon0_before, pllon1_before,
+	    mp0_before, (mp0_before >> 9) & 3u, (mp0_before >> 17) & 0x1fu,
+	    mp1_before, (mp1_before >> 9) & 3u, (mp1_before >> 17) & 0x1fu);
 	mtk_pwrap_lock();
 	if (!pmic_read16(MT6357_VPROC_DBG0, (uint16_t *)&vproc)) {
 		mtk_pwrap_unlock();
@@ -167,22 +183,26 @@ static void cpufreq_set(uint32_t how) {
 		hakios_keep("cpufreq: not as the boot loader leaves it; left as it is");
 		return;
 	}
-	uint32_t volt_step = (how >= 3u) ? VOLT_STEP_OC : VOLT_STEP_STOCK;
-	uint32_t c0_target = (how >= 3u) ? 2300u : 2000u;
-	uint32_t c1_target = (how >= 3u) ? 1800u : 1500u;
+	/* MT6762G dandelion OPPs (from the working Android recovery kernel):
+	 *   cluster 0 (cpu0-3): up to 2001 MHz at Vproc 993.75 mV
+	 *   cluster 1 (cpu4-7): up to 1500 MHz at Vproc 993.75 mV
+	 *   VSRAM 1093.75 mV when both clusters are at maximum.
+	 * step 76 = 993.75 mV, step 92 = 1093.75 mV, step 96 = 1118.75 mV. */
+	uint32_t vproc_step = (how >= 3u) ? 76u : 96u;
+	uint32_t vsram_step = (how >= 3u) ? 92u : 96u;
 	mtk_pwrap_lock();
 	{
 		uint16_t elr_was = 0, con = 0;
 		if (!pmic_read16(MT6357_VSRAM_CON0, &con) ||
-		    !pmic_write16(MT6357_VSRAM_CON0, (uint16_t)((con & ~0x7fu) | volt_step))) {
+		    !pmic_write16(MT6357_VSRAM_CON0, (uint16_t)((con & ~0x7fu) | vsram_step))) {
 			mtk_pwrap_unlock();
-			hakios_keep("cpufreq: VSRAM could not be raised; left as it is");
+			hakios_keep("cpufreq: VSRAM could not be set; left as it is");
 			return;
 		}
 		if (!pmic_read16(MT6357_VPROC_ELR0, &elr_was) ||
-		    !pmic_write16(MT6357_VPROC_ELR0, (uint16_t)((elr_was & ~0x7fu) | volt_step))) {
+		    !pmic_write16(MT6357_VPROC_ELR0, (uint16_t)((elr_was & ~0x7fu) | vproc_step))) {
 			mtk_pwrap_unlock();
-			hakios_keep("cpufreq: Vproc could not be raised; left as it is");
+			hakios_keep("cpufreq: Vproc could not be set; left as it is");
 			return;
 		}
 	}
@@ -191,26 +211,58 @@ static void cpufreq_set(uint32_t how) {
 	mtk_pwrap_lock();
 	{
 		uint16_t vproc_now = 0;
-		if (!pmic_read16(MT6357_VPROC_DBG0, &vproc_now) || (vproc_now & 0x7f) != volt_step) {
+		if (!pmic_read16(MT6357_VPROC_DBG0, &vproc_now) || (vproc_now & 0x7f) != vproc_step) {
 			mtk_pwrap_unlock();
 			hakios_keep("cpufreq: Vproc reads step %u, not %u; the clock left as it is",
-			    vproc_now & 0x7f, volt_step);
+			    vproc_now & 0x7f, vproc_step);
 			return;
 		}
 	}
 	mtk_pwrap_unlock();
+
 	/*
-	 * MT6762G (dandelion): CON1 POSDIV stays latched at /2 (1) on both clusters.
-	 * Use posdiv=/2 with safe VCO <= 3800 MHz:
-	 *   mtk_cpufreq=2: 1800/1500 MHz (VCO 3600/3000) @ ~1119 mV
-	 *   mtk_cpufreq=3: 1900/1800 MHz (VCO 3800/3600) @ 1200 mV
+	 * LK leaves the PLL hardware-control bits set for ARMPLL (cluster 1), which
+	 * makes ARMPLL_CON1 (0x210) ignore writes.  The MTK Linux clock driver clears
+	 * these PLLON_CON bits in its probe before touching PLLs; do the same before
+	 * programming the PLLs (exactly the mask used by clk-mt6765.c).
 	 */
-	uint32_t c0_vco = (how >= 3u) ? 3800u : 3600u;
-	uint32_t c1_vco = (how >= 3u) ? 3600u : 3000u;
-	uint32_t c0_after = pll_set_posdiv(ARMPLL_L_CON1, c0_vco / 2u, 1u);
-	uint32_t c1_after = pll_set_posdiv(ARMPLL_CON1, c1_vco / 2u, 1u);
-	(void)c0_target;
-	(void)c1_target;
+	mmio_write(g_apmixed, AP_PLL_CON3, mmio_read(g_apmixed, AP_PLL_CON3) & 0xFFFFFFE1u);
+	mmio_write(g_apmixed, PLLON_CON0, mmio_read(g_apmixed, PLLON_CON0) & 0x01041041u);
+	mmio_write(g_apmixed, PLLON_CON1, mmio_read(g_apmixed, PLLON_CON1) & 0x01041041u);
+
+	/*
+	 * Cluster 0: 2001 MHz is reachable with POSDIV=/1 (posdiv bits 0) and a
+	 * 2000 MHz VCO (within the 3800 MHz PLL limit).  If the hardware refuses
+	 * posdiv 0, fall back to the proven 1900 MHz with POSDIV=/2.
+	 * Cluster 1: 1500 MHz with POSDIV=/2 and 3000 MHz VCO.
+	 */
+	uint32_t c0_after;
+	if (how >= 3u) {
+		c0_after = pll_set_posdiv(ARMPLL_L_CON1, 2000u, 0u);
+		if (((c0_after >> 24) & 7u) != 0u || pll_mhz(c0_after) < 1950u || pll_mhz(c0_after) > 2050u) {
+			uint32_t fb = pll_set_posdiv(ARMPLL_L_CON1, 1900u, 1u);
+			hakios_keep("cpufreq: cluster 0 posdiv0 rejected (read %u MHz), fallback %u MHz",
+			    pll_mhz(c0_after), pll_mhz(fb));
+			c0_after = fb;
+		}
+	} else {
+		c0_after = pll_set_posdiv(ARMPLL_L_CON1, 1800u, 1u);
+	}
+	uint32_t c1_after = pll_set_posdiv(ARMPLL_CON1, 1500u, 1u);
+
+	/* Make sure both MCU clusters select their ARM PLL with DIV/1 (8). */
+	if (g_mcucfg != 0) {
+		uint32_t mp0 = mmio_read(g_mcucfg, MCUCFG_MP0_CFG);
+		uint32_t mp1 = mmio_read(g_mcucfg, MCUCFG_MP1_CFG);
+		uint32_t want0 = (mp0 & ~((3u << 9) | (0x1fu << 17))) | (1u << 9) | (8u << 17);
+		uint32_t want1 = (mp1 & ~((3u << 9) | (0x1fu << 17))) | (1u << 9) | (8u << 17);
+		if (want0 != mp0) mmio_write(g_mcucfg, MCUCFG_MP0_CFG, want0);
+		if (want1 != mp1) mmio_write(g_mcucfg, MCUCFG_MP1_CFG, want1);
+		keys_wait_ms(1);
+		hakios_keep("cpufreq: MCUCFG MP0 %#x->%#x (src=%u div=%u), MP1 %#x->%#x (src=%u div=%u)",
+		    mp0, mmio_read(g_mcucfg, MCUCFG_MP0_CFG), (want0 >> 9) & 3u, (want0 >> 17) & 0x1fu,
+		    mp1, mmio_read(g_mcucfg, MCUCFG_MP1_CFG), (want1 >> 9) & 3u, (want1 >> 17) & 0x1fu);
+	}
 
 	{
 		uint16_t vs = 0;
@@ -220,7 +272,7 @@ static void cpufreq_set(uint32_t how) {
 		hakios_keep("cpufreq: cluster 0 at %u MHz (CON0 %#x CON1 %#x), cluster 1 at %u MHz (CON0 %#x CON1 %#x), Vproc step %u (%u mV), VSRAM step %u (%u mV)",
 		    pll_mhz(c0_after), mmio_read(g_apmixed, ARMPLL_L_CON0), c0_after,
 		    pll_mhz(c1_after), mmio_read(g_apmixed, ARMPLL_CON0), c1_after,
-		    volt_step, vproc_mv(volt_step),
+		    vproc_step, vproc_mv(vproc_step),
 		    vs >> 8 & 0x7f, vproc_mv(vs >> 8 & 0x7f));
 	}
 }
@@ -242,6 +294,7 @@ static void keys_thread(void *argument, wait_result_t result) {
 	g_kpd = ml_io_map(keypad_pa, MMIO_SIZE);
 	g_pwrap = ml_io_map(pwrap_pa, MMIO_SIZE);
 	g_apmixed = ml_io_map(apmixed_pa, MMIO_SIZE);
+	g_mcucfg = ml_io_map(MCUCFG_PA_DEFAULT, MMIO_SIZE);
 	if (g_kpd == 0 || g_pwrap == 0) {
 		printf("mtkkeys6357: cannot map keypad or pwrap\n");
 		thread_terminate(current_thread());

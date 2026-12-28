@@ -891,7 +891,7 @@ HakiosPVRStart(void)
 #define PVR_BO_POOL_MAX     512u
 #define PVR_BO_POOL_MAX_SZ  (32ULL << 20)
 #define PVR_BO_POOL_LIMIT   (112ULL << 20)
-#define PVR_HWRT_POOL_MAX   64u
+#define PVR_HWRT_POOL_MAX   16u
 
 struct pvr_hwrt_pool_ent {
 	struct pvr_fw_obj common_fw;

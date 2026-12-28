@@ -622,7 +622,15 @@ mtk_pvr_fw_alloc_obj(struct pvr_fw_obj *obj, uint32_t byte_size)
 	}
 	lck_mtx_unlock(&pvr_fw_lock);
 	if (ok && g_pvr_fw_started) {
-		(void)mtk_pvr_mmu_flush();
+		/* The firmware does not touch a new FW object before the next submit, and
+		 * handleSubmitJobs() flushes the MMU once before kicking work.  Marking it
+		 * dirty here avoids a synchronous KCCB MMUCACHE wait per FW object
+		 * (context / free list / HWRT creation allocates 3-9 objects at a time). */
+		os_atomic_store(&g_pvr_mmu_dirty, 1u, release);
+	}
+	if (!ok) {
+		hakios_keep("mtk_gpu: FW heap allocation failed (size=%u need_pages=%u cursor=%u)",
+		    byte_size, need, g_fw_cursor);
 	}
 	return ok;
 }
@@ -646,7 +654,7 @@ mtk_pvr_fw_free_obj(struct pvr_fw_obj *obj)
 	bzero(obj, sizeof(*obj));
 	lck_mtx_unlock(&pvr_fw_lock);
 	if (g_pvr_fw_started) {
-		(void)mtk_pvr_mmu_flush();
+		os_atomic_store(&g_pvr_mmu_dirty, 1u, release);
 	}
 	pvr_free_wc_pages(va, size);
 }

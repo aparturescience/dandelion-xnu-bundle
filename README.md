@@ -11,7 +11,7 @@ This project ports Apple's open-source XNU kernel (`xnu-8796`, iOS 16 generation
 | Area | State |
 | --- | --- |
 | Boot | Stock Redmi 9A LK → `u-boot/prebuilt/boot-uboot-hakios.img` → bare-metal `shim/` → `/cache/hakios/dandelion.payload` (`XNU` + `ADT` + `DTB`). **No UniXNU, no UEFI.** |
-| CPU | `cpus=4` (`4×1898 MHz` @ `1200 mV` via `mtk_cpufreq=3`; cluster 1 cores 4–7 are hardware-locked at `919 MHz` on MT6762G, so `cpus=4` gives `1.84×` faster UI pacing) |
+| CPU | `cpus=8`: cluster 0 `4×2000 MHz` (POSDIV=/1, fallback 1900) and cluster 1 `4×1500 MHz` via `mtk_cpufreq=3`, Vproc 993.75 mV / VSRAM 1093.75 mV (matches the working Android recovery OPP table). LK left the ARMPLL hardware-control bits set, which made `ARMPLL_CON1` writes read-only; XNU now clears `PLLON_CON0/1` as the MTK clock driver does. `fb_stats=1` is currently enabled for FPS measurement |
 | Memory | **~1.66 GiB (`1632 MB`) usable RAM** (out of 2 GiB), 16K pages, `vm_compressor=2` |
 | GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` + Mesa 26.3.2 Vulkan + Zink (`mesa-pvr/`). Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=0`) with async display-fence pipelining, per-point timeline syncobj ring, GPU retirement fences on BO/RT pools, and fence-aware `kPvrVmUnmap` |
 | Storage | eMMC host (MSDC0); read-only APFS root (`system.apfs`) on `xnusys`; embedded `root.apfs` on `/dev/md1` mounted at `/hakios`; persistent `/private/var` via `var_store=1` |
@@ -52,8 +52,8 @@ LK (stock Redmi 9A bootloader, unlocked)
 
 | Boot-arg | Effect |
 | --- | --- |
-| `cpus=4` | Run on the 4 fast `1898 MHz` cores (avoids `919 MHz` cluster 1 jitter) |
-| `mtk_cpufreq=3` | Raise cluster 0 PLL to `1898 MHz` @ `1200 mV` |
+| `cpus=8` | All 8 cores: cluster 0 (2000 MHz) + cluster 1 (1500 MHz) |
+| `mtk_cpufreq=3` | Cluster 0 2000 MHz, cluster 1 1500 MHz, Vproc 993.75 mV / VSRAM 1093.75 mV |
 | `mtk_gpu=3` | Enable PowerVR GE8320 @ `650 MHz` |
 | `fb_zero=1 fb_beat=0` | Zero-copy `OVL0` direct scanout with immediate async fence flip |
 | `var_store=1` | Persistent `/private/var` archive store on eMMC |
