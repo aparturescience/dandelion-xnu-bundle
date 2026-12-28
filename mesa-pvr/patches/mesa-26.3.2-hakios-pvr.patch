@@ -1,6 +1,5 @@
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/meson.build b/meson.build
---- a/meson.build	2026-12-09 18:19:27.000000000 +0400
-+++ b/meson.build	2026-12-25 12:27:44.905385826 +0400
+--- a/meson.build
++++ b/meson.build
 @@ -814,7 +814,14 @@
  else
    # We should prevent libdrm from being available when the target doesn't have it to avoid transitive
@@ -17,9 +16,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  endif
  if dep_libdrm.found()
    pre_args += '-DHAVE_LIBDRM'
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
---- a/src/egl/drivers/dri2/egl_dri2.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/egl/drivers/dri2/egl_dri2.c	2026-12-25 19:28:47.826194355 +0400
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
 @@ -40,7 +40,13 @@
  #include <c11/threads.h>
  #ifdef HAVE_LIBDRM
@@ -79,9 +77,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     .ExportDMABUFImageQueryMESA = dri2_export_dma_buf_image_query_mesa,
     .ExportDMABUFImageMESA = dri2_export_dma_buf_image_mesa,
     .QueryDmaBufFormatsEXT = dri2_query_dma_buf_formats,
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/egl/drivers/dri2/platform_android.c b/src/egl/drivers/dri2/platform_android.c
---- a/src/egl/drivers/dri2/platform_android.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/egl/drivers/dri2/platform_android.c	2026-12-17 22:38:59.951982832 +0400
+--- a/src/egl/drivers/dri2/platform_android.c
++++ b/src/egl/drivers/dri2/platform_android.c
 @@ -1018,6 +1018,10 @@
        dri2_dpy->driver_name = strdup("zink");
     else
@@ -93,9 +90,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     if (dri2_dpy->driver_name == NULL)
        return false;
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
---- a/src/egl/drivers/dri2/platform_surfaceless.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/egl/drivers/dri2/platform_surfaceless.c	2026-12-25 13:42:17.565011551 +0400
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
 @@ -389,8 +389,8 @@
      */
     driver_loaded = surfaceless_probe_device(disp, disp->Options.ForceSoftware,
@@ -107,9 +103,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        driver_loaded = surfaceless_probe_device_sw(disp);
     }
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/auxiliary/util/u_tests.c b/src/gallium/auxiliary/util/u_tests.c
---- a/src/gallium/auxiliary/util/u_tests.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/auxiliary/util/u_tests.c	2026-12-17 22:42:19.439475070 +0400
+--- a/src/gallium/auxiliary/util/u_tests.c
++++ b/src/gallium/auxiliary/util/u_tests.c
 @@ -524,7 +524,7 @@
  }
  
@@ -119,9 +114,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  #else
  #define sync_merge(str, fd1, fd2) (-1)
  #define sync_wait(fd, timeout) (-1)
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/drivers/zink/meson.build b/src/gallium/drivers/zink/meson.build
---- a/src/gallium/drivers/zink/meson.build	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/drivers/zink/meson.build	2026-12-25 13:32:29.866954348 +0400
+--- a/src/gallium/drivers/zink/meson.build
++++ b/src/gallium/drivers/zink/meson.build
 @@ -77,10 +77,9 @@
      endif
      inc_zink_vk += include_directories(moltenvk_includes)
@@ -134,9 +128,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
    zink_c_args += ['-iframework' , 'Foundation']
  
    # zink dlopen()s the Vulkan loader (libvulkan.1.dylib) via a bare
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
---- a/src/gallium/drivers/zink/zink_batch.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/drivers/zink/zink_batch.c	2026-12-28 12:27:31.837539438 +0400
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
 @@ -1,3 +1,4 @@
 +#include <stdlib.h>
  #include "zink_batch.h"
@@ -189,9 +182,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
     unsigned i = 0;
     VkSemaphore *sem = bs->signal_semaphores.data;
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
---- a/src/gallium/drivers/zink/zink_context.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/drivers/zink/zink_context.c	2026-12-28 12:27:31.839454958 +0400
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
 @@ -4544,11 +4544,36 @@
        memcpy(ctx->sample_locations, locations, size);
  }
@@ -285,9 +277,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        return &ctx->base;
     }
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/drivers/zink/zink_instance.py b/src/gallium/drivers/zink/zink_instance.py
---- a/src/gallium/drivers/zink/zink_instance.py	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/drivers/zink/zink_instance.py	2026-12-25 13:42:17.522011371 +0400
+--- a/src/gallium/drivers/zink/zink_instance.py
++++ b/src/gallium/drivers/zink/zink_instance.py
 @@ -81,7 +81,7 @@
  
  #include <vulkan/vulkan_core.h>
@@ -306,9 +297,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     ici.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
  #endif
     ici.pApplicationInfo = &ai;
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
---- a/src/gallium/drivers/zink/zink_resource.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/drivers/zink/zink_resource.c	2026-12-25 19:28:47.759191118 +0400
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -48,9 +48,7 @@
  #include "util/os_file.h"
  #include "frontend/winsys_handle.h"
@@ -328,9 +318,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  #include "MoltenVK/mvk_vulkan.h"
  // Source of MVK_VERSION
  #include "MoltenVK/mvk_config.h"
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
---- a/src/gallium/drivers/zink/zink_screen.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/drivers/zink/zink_screen.c	2026-12-26 11:37:24.777152770 +0400
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -71,8 +71,7 @@
  #else
  #include <unistd.h>
@@ -466,9 +455,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     screen->dev = zdev->dev;
     screen->queue_lock = &zdev->queue_lock;
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/gallium/frontends/dri/dri_screen.c b/src/gallium/frontends/dri/dri_screen.c
---- a/src/gallium/frontends/dri/dri_screen.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/gallium/frontends/dri/dri_screen.c	2026-12-25 19:28:47.687187638 +0400
+--- a/src/gallium/frontends/dri/dri_screen.c
++++ b/src/gallium/frontends/dri/dri_screen.c
 @@ -652,7 +652,11 @@
     screen->has_reset_status_query = pscreen->caps.device_reset_status_query;
     screen->has_multibuffer = has_multibuffer;
@@ -482,9 +470,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     unsigned dmabuf_caps = pscreen->caps.dmabuf;
     if (dmabuf_caps & DRM_PRIME_CAP_IMPORT)
        screen->dmabuf_import = true;
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/common/device_info/ge8320.h b/src/imagination/common/device_info/ge8320.h
---- a/src/imagination/common/device_info/ge8320.h	1970-01-01 04:00:00.000000000 +0400
-+++ b/src/imagination/common/device_info/ge8320.h	2026-12-16 20:11:50.286677237 +0400
+--- /dev/null
++++ b/src/imagination/common/device_info/ge8320.h
 @@ -0,0 +1,114 @@
 +/*
 + * Copyright © 2025 Imagination Technologies Ltd.
@@ -600,9 +587,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +};
 +
 +#endif /* GE8320_H */
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/common/pvr_device_info.c b/src/imagination/common/pvr_device_info.c
---- a/src/imagination/common/pvr_device_info.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/common/pvr_device_info.c	2026-12-16 19:03:32.221718543 +0400
+--- a/src/imagination/common/pvr_device_info.c
++++ b/src/imagination/common/pvr_device_info.c
 @@ -36,6 +36,7 @@
  #include "device_info/gx6650.h"
  #include "device_info/ge7800.h"
@@ -627,9 +613,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        CASE_PACKED_BVNC_DEVICE_INFO(33, 15, 11, 3);
        CASE_PACKED_BVNC_DEVICE_INFO(36, 29, 52, 182);
        CASE_PACKED_BVNC_DEVICE_INFO(36, 50, 54, 182);
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/include/hwdef/rogue_hw_utils.h b/src/imagination/include/hwdef/rogue_hw_utils.h
---- a/src/imagination/include/hwdef/rogue_hw_utils.h	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/include/hwdef/rogue_hw_utils.h	2026-12-16 19:31:44.878059870 +0400
+--- a/src/imagination/include/hwdef/rogue_hw_utils.h
++++ b/src/imagination/include/hwdef/rogue_hw_utils.h
 @@ -154,10 +154,10 @@
     *x_out = DIV_ROUND_UP(width * scale_x, tile_samples_x);
     *y_out = DIV_ROUND_UP(height * scale_y, tile_samples_y);
@@ -645,9 +630,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        /* Align to a 2x2 tile block. */
        *x_out = ALIGN_POT(*x_out, 2);
        *y_out = ALIGN_POT(*y_out, 2);
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/meson.build b/src/imagination/vulkan/meson.build
---- a/src/imagination/vulkan/meson.build	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/meson.build	2026-12-25 12:33:25.647390868 +0400
+--- a/src/imagination/vulkan/meson.build
++++ b/src/imagination/vulkan/meson.build
 @@ -161,6 +161,7 @@
        inc_src,
      ],
@@ -666,9 +650,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
    ],
    link_depends : vulkan_icd_link_depends,
    gnu_symbol_visibility : 'hidden',
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
---- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c	2026-12-28 12:59:00.417763075 +0400
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 @@ -28,6 +28,7 @@
  #include <stdbool.h>
  #include <stddef.h>
@@ -760,9 +743,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     }
  
     return VK_SUCCESS;
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
---- a/src/imagination/vulkan/pvr_arch_device.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_device.c	2026-12-25 21:40:11.208568475 +0400
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
 @@ -1048,6 +1048,7 @@
     simple_mtx_destroy(&device->rs_mtx);
  
@@ -771,9 +753,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     pvr_arch_border_color_table_finish(device);
     pvr_robustness_buffer_finish(device);
     pvr_spm_finish_scratch_buffer_store(device);
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_framebuffer.c b/src/imagination/vulkan/pvr_arch_framebuffer.c
---- a/src/imagination/vulkan/pvr_arch_framebuffer.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_framebuffer.c	2026-12-16 19:47:13.913810765 +0400
+--- a/src/imagination/vulkan/pvr_arch_framebuffer.c
++++ b/src/imagination/vulkan/pvr_arch_framebuffer.c
 @@ -42,17 +42,21 @@
        header.pres_terminate = true;
     }
@@ -806,9 +787,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     }
  
     pvr_csb_pack (&ppp_state[2], TA_STATE_TERMINATE1, term1) {
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
---- a/src/imagination/vulkan/pvr_arch_job_render.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_job_render.c	2026-12-25 21:40:11.184568901 +0400
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
 @@ -127,20 +127,33 @@
     rogue_get_num_macrotiles_xy(dev_info, &info->mtiles_x, &info->mtiles_y);
  
@@ -915,9 +895,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        }
     }
     stream_ptr += pvr_cmd_length(CR_ISP_BGOBJDEPTH);
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
---- a/src/imagination/vulkan/pvr_arch_queue.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_queue.c	2026-12-28 12:27:20.880544109 +0400
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
 @@ -900,6 +900,7 @@
  
  static VkResult pvr_clear_last_submits_syncs(struct pvr_queue *queue)
@@ -1029,9 +1008,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     if (result != VK_SUCCESS)
        return result;
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_arch_spm.c b/src/imagination/vulkan/pvr_arch_spm.c
---- a/src/imagination/vulkan/pvr_arch_spm.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_arch_spm.c	2026-12-28 12:28:23.368574637 +0400
+--- a/src/imagination/vulkan/pvr_arch_spm.c
++++ b/src/imagination/vulkan/pvr_arch_spm.c
 @@ -5,6 +5,7 @@
   */
  
@@ -1083,9 +1061,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
     if (result != VK_SUCCESS)
        return result;
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_bo.c b/src/imagination/vulkan/pvr_bo.c
---- a/src/imagination/vulkan/pvr_bo.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_bo.c	2026-12-28 12:54:17.897068587 +0400
+--- a/src/imagination/vulkan/pvr_bo.c
++++ b/src/imagination/vulkan/pvr_bo.c
 @@ -27,7 +27,13 @@
  #include <assert.h>
  #include <limits.h>
@@ -1431,9 +1408,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  /**
   * \brief Interface to initialize a pvr_suballocator.
   *
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_bo.h b/src/imagination/vulkan/pvr_bo.h
---- a/src/imagination/vulkan/pvr_bo.h	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_bo.h	2026-12-25 21:48:53.357903982 +0400
+--- a/src/imagination/vulkan/pvr_bo.h
++++ b/src/imagination/vulkan/pvr_bo.h
 @@ -56,6 +56,9 @@
  
     struct pvr_winsys_bo *bo;
@@ -1444,9 +1420,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     uint32_t ref_count;
  };
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
---- a/src/imagination/vulkan/pvr_device.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_device.c	2026-12-26 12:05:24.514940636 +0400
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
 @@ -38,7 +38,11 @@
  #include <stdio.h>
  #include <stdlib.h>
@@ -1609,9 +1584,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
  VkResult pvr_BindBufferMemory2(VkDevice _device,
                                 uint32_t bindInfoCount,
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
---- a/src/imagination/vulkan/pvr_formats.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_formats.c	2026-12-17 21:43:03.385677686 +0400
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
 @@ -38,6 +38,7 @@
  #include "pvr_formats.h"
  #include "pvr_macros.h"
@@ -1650,9 +1624,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     default:
        break;
     }
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_image.c b/src/imagination/vulkan/pvr_image.c
---- a/src/imagination/vulkan/pvr_image.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_image.c	2026-12-17 21:43:19.492312652 +0400
+--- a/src/imagination/vulkan/pvr_image.c
++++ b/src/imagination/vulkan/pvr_image.c
 @@ -39,6 +39,7 @@
  #include "pvr_tex_state.h"
  #include "util/macros.h"
@@ -1821,9 +1794,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        const VkBindImageMemorySwapchainInfoKHR *swapchain_info =
           vk_find_struct_const(pBindInfos[i].pNext,
                                BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR);
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_instance.c b/src/imagination/vulkan/pvr_instance.c
---- a/src/imagination/vulkan/pvr_instance.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_instance.c	2026-12-25 13:00:20.429400833 +0400
+--- a/src/imagination/vulkan/pvr_instance.c
++++ b/src/imagination/vulkan/pvr_instance.c
 @@ -92,7 +92,11 @@
     bool is_pvr;
     int32_t fd;
@@ -1849,9 +1821,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
        mesa_loge("Build-id too short. It needs to be a SHA.");
        return false;
     }
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
---- a/src/imagination/vulkan/pvr_physical_device.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_physical_device.c	2026-12-25 12:42:46.555465786 +0400
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
 @@ -12,7 +12,9 @@
  
  #include "pvr_physical_device.h"
@@ -1940,9 +1911,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
        vk_warn_non_conformant_implementation("powervr");
     }
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_rt_dataset.c b/src/imagination/vulkan/pvr_rt_dataset.c
---- a/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-28 13:24:10.770351322 +0400
+--- a/src/imagination/vulkan/pvr_rt_dataset.c
++++ b/src/imagination/vulkan/pvr_rt_dataset.c
 @@ -6,6 +6,8 @@
  
  #include "pvr_rt_dataset.h"
@@ -1952,7 +1922,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  #include "pvr_device.h"
  #include "pvr_free_list.h"
  
-@@ -60,7 +62,33 @@
+@@ -60,7 +62,37 @@
     rt_dataset->vheap_rtc_bo = NULL;
  }
  
@@ -1961,16 +1931,20 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +extern uint64_t hakios_drm_cur_gen(void);
 +extern uint64_t hakios_drm_done_gen(void);
 +extern uint64_t hakios_drm_done_gen_fresh(void);
++extern void hakios_drm_set_unmap_gen(uint64_t gen);
++extern void hakios_drm_clear_unmap_gen(void);
 +#else
 +static inline uint64_t hakios_drm_cur_gen(void) { return 0; }
 +static inline uint64_t hakios_drm_done_gen(void) { return 0; }
 +static inline uint64_t hakios_drm_done_gen_fresh(void) { return 0; }
++static inline void hakios_drm_set_unmap_gen(uint64_t gen) { (void)gen; }
++static inline void hakios_drm_clear_unmap_gen(void) {}
 +#endif
 +
 +#include <stdio.h>
 +#include <unistd.h>
 +
-+#define PVR_RT_POOL_MAX 48u
++#define PVR_RT_POOL_MAX 160u
 +
 +struct pvr_rt_pool_ent {
 +   struct pvr_rt_dataset *ds;
@@ -1987,7 +1961,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  {
     struct pvr_device *device = rt_dataset->device;
  
-@@ -74,3 +102,148 @@
+@@ -74,3 +106,159 @@
  
     vk_free(&device->vk.alloc, rt_dataset);
  }
@@ -2101,6 +2075,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +void pvr_render_target_dataset_destroy(struct pvr_rt_dataset *rt_dataset)
 +{
 +   struct pvr_rt_dataset *victim = NULL;
++   uint64_t victim_gen = 0;
 +
 +   if (rt_dataset == NULL)
 +      return;
@@ -2113,9 +2088,11 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +      return;
 +   }
 +
++   uint64_t done_gen = hakios_drm_done_gen();
 +   pthread_mutex_lock(&g_rt_pool_lock);
 +   int dst = -1;
 +   int oldest = 0;
++   int oldest_done = -1;
 +   for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
 +      if (g_rt_pool[i].ds == NULL) {
 +         dst = (int)i;
@@ -2123,22 +2100,29 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +      }
 +      if ((int32_t)(g_rt_pool[i].lru - g_rt_pool[oldest].lru) < 0)
 +         oldest = (int)i;
++      if (g_rt_pool[i].retire_gen <= done_gen &&
++          (oldest_done < 0 || (int32_t)(g_rt_pool[i].lru - g_rt_pool[oldest_done].lru) < 0))
++         oldest_done = (int)i;
 +   }
 +   if (dst < 0) {
-+      victim = g_rt_pool[oldest].ds;
-+      dst = oldest;
++      int ev = (oldest_done >= 0) ? oldest_done : oldest;
++      victim = g_rt_pool[ev].ds;
++      victim_gen = g_rt_pool[ev].retire_gen;
++      dst = ev;
 +   }
 +   g_rt_pool[dst].ds = rt_dataset;
 +   g_rt_pool[dst].lru = ++g_rt_pool_lru;
 +   g_rt_pool[dst].retire_gen = hakios_drm_cur_gen();
 +   pthread_mutex_unlock(&g_rt_pool_lock);
 +
-+   if (victim != NULL)
++   if (victim != NULL) {
++      hakios_drm_set_unmap_gen(victim_gen);
 +      pvr_render_target_dataset_destroy_real(victim);
++      hakios_drm_clear_unmap_gen();
++   }
 +}
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_rt_dataset.h b/src/imagination/vulkan/pvr_rt_dataset.h
---- a/src/imagination/vulkan/pvr_rt_dataset.h	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_rt_dataset.h	2026-12-25 21:40:11.149569522 +0400
+--- a/src/imagination/vulkan/pvr_rt_dataset.h
++++ b/src/imagination/vulkan/pvr_rt_dataset.h
 @@ -68,6 +68,12 @@
  void pvr_rt_tpc_data_fini(struct pvr_rt_dataset *rt_dataset);
  void pvr_rt_vheap_rtc_data_fini(struct pvr_rt_dataset *rt_dataset);
@@ -2152,9 +2136,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  void pvr_render_target_dataset_destroy(struct pvr_rt_dataset *rt_dataset);
  
  static inline void
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_usc.c b/src/imagination/vulkan/pvr_usc.c
---- a/src/imagination/vulkan/pvr_usc.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_usc.c	2026-12-28 12:28:09.339614560 +0400
+--- a/src/imagination/vulkan/pvr_usc.c
++++ b/src/imagination/vulkan/pvr_usc.c
 @@ -27,6 +27,9 @@
  #include "pvr_sampler.h"
  #include "pvr_usc.h"
@@ -2371,9 +2354,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  /**
   * Generate a transfer queue shader.
   *
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_usc.h b/src/imagination/vulkan/pvr_usc.h
---- a/src/imagination/vulkan/pvr_usc.h	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_usc.h	2026-12-28 12:28:09.339539735 +0400
+--- a/src/imagination/vulkan/pvr_usc.h
++++ b/src/imagination/vulkan/pvr_usc.h
 @@ -43,6 +43,18 @@
                          struct pvr_eot_props *props,
                          const struct pvr_device_info *dev_info);
@@ -2393,9 +2375,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  /* Transfer queue shader generation. */
  struct pvr_tq_props {};
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
---- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c	2026-12-25 21:24:44.328845714 +0400
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 @@ -83,6 +83,7 @@
                       "Failed to destroy gem bo");
  }
@@ -2448,9 +2429,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  
     VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
  
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/winsys/pvr_winsys.c b/src/imagination/vulkan/winsys/pvr_winsys.c
---- a/src/imagination/vulkan/winsys/pvr_winsys.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/winsys/pvr_winsys.c	2026-12-25 12:27:28.536265023 +0400
+--- a/src/imagination/vulkan/winsys/pvr_winsys.c
++++ b/src/imagination/vulkan/winsys/pvr_winsys.c
 @@ -59,7 +59,11 @@
     int display_fd;
     int render_fd;
@@ -2463,9 +2443,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     if (render_fd < 0) {
        result = vk_errorf(NULL,
                           VK_ERROR_INITIALIZATION_FAILED,
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/meson.build b/src/meson.build
---- a/src/meson.build	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/meson.build	2026-12-25 12:27:45.048386869 +0400
+--- a/src/meson.build
++++ b/src/meson.build
 @@ -11,6 +11,11 @@
  subdir('android_stub')
  subdir('util')
@@ -2478,9 +2457,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  inc_mesa = include_directories('mesa')
  inc_src = include_directories('.')
  inc_gallium = include_directories('gallium/include')
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
---- a/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/util/u_gralloc/u_gralloc_fallback.c	2026-12-17 21:43:03.413675280 +0400
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
 @@ -142,7 +142,7 @@
     }
  
@@ -2490,9 +2468,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     out->num_planes = num_planes;
     out->fds[0] = hnd->handle->data[0];
     out->strides[0] = stride;
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
---- a/src/vulkan/runtime/vk_image.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/vulkan/runtime/vk_image.c	2026-12-25 19:36:13.309339728 +0400
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
 @@ -23,7 +23,7 @@
  
  #include "vk_image.h"
@@ -2520,9 +2497,8 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  VKAPI_ATTR VkResult VKAPI_CALL
  vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
                                                   VkImage _image,
-diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
---- a/src/vulkan/runtime/vk_image.h	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/vulkan/runtime/vk_image.h	2026-12-25 12:32:38.037158416 +0400
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
 @@ -80,7 +80,7 @@
     /* wsi_image_create_info::scanout */
     bool wsi_legacy_scanout;

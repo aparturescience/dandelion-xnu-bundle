@@ -23,12 +23,13 @@
 #define HAKIOS_SHOW_SEL    0x7fu
 #define HAKIOS_DMABUF_MAGIC 0x53555246u
 #define HAKIOS_BO_CACHE_MAX 8192u
-#define HAKIOS_MAX_SYNCOBJS 4096u
-#define HAKIOS_TL_MAX       32u
-#define HAKIOS_TL_RING      256u
+#define HAKIOS_SO_INIT_CAP  1024u
+#define HAKIOS_TL_RING      512u
+#ifndef DRM_SYNCOBJ_CREATE_SIGNALED
+#define DRM_SYNCOBJ_CREATE_SIGNALED (1u << 0)
+#endif
 
 struct hakios_tl {
-	uint32_t h;
 	uint32_t head;
 	uint32_t count;
 	uint64_t signaled_pt;
@@ -36,6 +37,13 @@ struct hakios_tl {
 	uint64_t evicted_gen;
 	uint64_t pts[HAKIOS_TL_RING];
 	uint64_t gens[HAKIOS_TL_RING];
+};
+
+struct hakios_so {
+	uint8_t in_use;
+	uint32_t next_free;  /* 0 = end of free list, else 1-based handle */
+	uint64_t gen;        /* 0 = signaled, >0 = GPU gen, UINT64_MAX = unsignaled */
+	struct hakios_tl *tl;
 };
 
 struct hakios_wait_req {
@@ -120,14 +128,15 @@ static int g_conn_fd = -1;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_so_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_so_cond = PTHREAD_COND_INITIALIZER;
 static mach_vm_address_t g_bo_va[HAKIOS_BO_CACHE_MAX + 1u];
 static mach_vm_size_t g_bo_size[HAKIOS_BO_CACHE_MAX + 1u];
-static uint32_t g_so_id[HAKIOS_MAX_SYNCOBJS];
-static uint64_t g_so_gen[HAKIOS_MAX_SYNCOBJS];
-static struct hakios_tl g_tls[HAKIOS_TL_MAX];
+static struct hakios_so *g_so_tab;
+static uint32_t g_so_cap;
+static uint32_t g_so_used;
+static uint32_t g_so_free_head;
 static uint64_t g_last_cur_gen, g_last_done_gen;
 static uint64_t g_so_sig_cnt, g_so_w_hit, g_so_w_busy, g_so_w_block, g_so_q_hit;
-static uint32_t g_next_syncobj = 1;
 
 static uint64_t g_p_cnt[128], g_p_us[128];
 static uint64_t g_p_map_hit, g_p_map_hit_us, g_p_map_miss, g_p_map_miss_us;
@@ -724,63 +733,49 @@ hakios_drm_done_gen_fresh(void)
 	return done_gen;
 }
 
-static void
-so_set_gen(uint32_t h, uint64_t gen)
+static struct hakios_so *
+so_lookup_locked(uint32_t h)
 {
-	if (h == 0) return;
-	uint32_t slot = h & (HAKIOS_MAX_SYNCOBJS - 1u);
-	g_so_id[slot] = h;
-	g_so_gen[slot] = gen;
+	if (h == 0 || h > g_so_cap || !g_so_tab) return NULL;
+	struct hakios_so *s = &g_so_tab[h - 1u];
+	return s->in_use ? s : NULL;
+}
+
+static struct hakios_tl *
+tl_ensure_locked(struct hakios_so *s)
+{
+	if (!s) return NULL;
+	if (!s->tl) {
+		s->tl = (struct hakios_tl *)calloc(1, sizeof(*s->tl));
+	}
+	return s->tl;
+}
+
+static void
+so_set_gen_locked(uint32_t h, uint64_t gen)
+{
+	struct hakios_so *s = so_lookup_locked(h);
+	if (s) s->gen = gen;
 }
 
 static uint64_t
-so_get_gen(uint32_t h)
+so_get_gen_locked(uint32_t h)
 {
-	if (h == 0) return 0;
-	uint32_t slot = h & (HAKIOS_MAX_SYNCOBJS - 1u);
-	if (g_so_id[slot] == 0) return 0;
-	if (g_so_id[slot] != h) return UINT64_MAX;
-	return g_so_gen[slot];
-}
-
-static struct hakios_tl *
-tl_find(uint32_t h)
-{
-	if (h == 0) return NULL;
-	for (uint32_t i = 0; i < HAKIOS_TL_MAX; i++) {
-		if (g_tls[i].h == h) return &g_tls[i];
-	}
-	return NULL;
-}
-
-static struct hakios_tl *
-tl_get_or_alloc(uint32_t h)
-{
-	struct hakios_tl *t = tl_find(h);
-	if (t) return t;
-	for (uint32_t i = 0; i < HAKIOS_TL_MAX; i++) {
-		if (g_tls[i].h == 0) {
-			memset(&g_tls[i], 0, sizeof(g_tls[i]));
-			g_tls[i].h = h;
-			return &g_tls[i];
-		}
-	}
-	return NULL;
+	struct hakios_so *s = so_lookup_locked(h);
+	if (!s) return UINT64_MAX;
+	return s->gen;
 }
 
 static void
-tl_free(uint32_t h)
+tl_record_locked(struct hakios_so *s, uint64_t pt, uint64_t gen)
 {
-	struct hakios_tl *t = tl_find(h);
-	if (t) t->h = 0;
-}
-
-static void
-tl_record(uint32_t h, uint64_t pt, uint64_t gen)
-{
-	struct hakios_tl *t = tl_get_or_alloc(h);
+	if (!s) return;
+	struct hakios_tl *t = tl_ensure_locked(s);
 	if (!t) {
-		so_set_gen(h, gen);
+		s->gen = gen;
+		return;
+	}
+	if (pt <= t->signaled_pt) {
 		return;
 	}
 	if (t->count > 0) {
@@ -789,13 +784,20 @@ tl_record(uint32_t h, uint64_t pt, uint64_t gen)
 			if (gen != UINT64_MAX && t->gens[last] > gen) gen = t->gens[last];
 		}
 		if (t->pts[last] == pt) {
-			if (gen > t->gens[last]) t->gens[last] = gen;
+			if (t->gens[last] == UINT64_MAX || (gen != UINT64_MAX && gen > t->gens[last])) {
+				t->gens[last] = gen;
+			}
 			return;
 		}
 	}
 	if (t->count == HAKIOS_TL_RING) {
-		t->evicted_pt = t->pts[t->head];
-		if (t->gens[t->head] > t->evicted_gen) t->evicted_gen = t->gens[t->head];
+		if (t->pts[t->head] > t->evicted_pt) {
+			t->evicted_pt = t->pts[t->head];
+		}
+		/* Never poison evicted_gen with UINT64_MAX */
+		if (t->gens[t->head] != UINT64_MAX && t->gens[t->head] > t->evicted_gen) {
+			t->evicted_gen = t->gens[t->head];
+		}
 		t->head = (t->head + 1u) % HAKIOS_TL_RING;
 		t->count--;
 	}
@@ -806,11 +808,13 @@ tl_record(uint32_t h, uint64_t pt, uint64_t gen)
 }
 
 static uint64_t
-tl_get_gen(uint32_t h, uint64_t pt)
+tl_get_gen_locked(uint32_t h, uint64_t pt)
 {
 	if (pt == 0) return 0;
-	struct hakios_tl *t = tl_find(h);
-	if (!t) return so_get_gen(h);
+	struct hakios_so *s = so_lookup_locked(h);
+	if (!s) return UINT64_MAX;
+	struct hakios_tl *t = s->tl;
+	if (!t) return s->gen;
 	if (pt <= t->signaled_pt) return 0;
 	if (pt <= t->evicted_pt) return t->evicted_gen;
 	for (uint32_t i = 0; i < t->count; i++) {
@@ -821,7 +825,7 @@ tl_get_gen(uint32_t h, uint64_t pt)
 }
 
 static uint64_t
-tl_query_done(struct hakios_tl *t, uint64_t done_gen)
+tl_query_done_locked(struct hakios_tl *t, uint64_t done_gen)
 {
 	uint64_t best = t->signaled_pt;
 	if (t->evicted_pt > best && t->evicted_gen <= done_gen) {
@@ -878,31 +882,27 @@ p_record_submit_syncobjs(const void *data, size_t size)
 		for (uint32_t s = 0; s < scnt; s++) {
 			const struct hakios_pvr_sync_op *op = (const struct hakios_pvr_sync_op *)(sbase + (size_t)s * sstride);
 			if (op->flags & (1u << 31)) {
+				struct hakios_so *so = so_lookup_locked(op->handle);
 				if ((op->flags & 0xfu) == 1u && op->value > 0) {
-					tl_record(op->handle, op->value, cur_gen);
-				} else {
-					so_set_gen(op->handle, cur_gen);
+					tl_record_locked(so, op->value, cur_gen);
+				} else if (so) {
+					so->gen = cur_gen;
 				}
 				g_so_sig_cnt++;
 			}
 		}
 	}
+	pthread_cond_broadcast(&g_so_cond);
 	pthread_mutex_unlock(&g_so_lock);
 }
 
-static int
-so_wait_common(uint32_t *handles, const uint64_t *points, unsigned count, int64_t timeout, unsigned flags, uint32_t *first)
+static uint64_t
+so_eval_need_locked(uint32_t *handles, const uint64_t *points, unsigned count, bool wait_all, uint32_t *hit_idx_out)
 {
-	if (first) *first = 0;
-	if (!handles || count == 0) return 0;
-
-	bool wait_all = (flags & (1u << 0)) != 0; /* DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL */
 	uint64_t need_gen = wait_all ? 0 : UINT64_MAX;
 	uint32_t hit_idx = 0;
-
-	pthread_mutex_lock(&g_so_lock);
 	for (unsigned i = 0; i < count; i++) {
-		uint64_t g = points ? tl_get_gen(handles[i], points[i]) : so_get_gen(handles[i]);
+		uint64_t g = points ? tl_get_gen_locked(handles[i], points[i]) : so_get_gen_locked(handles[i]);
 		if (wait_all) {
 			if (g > need_gen) need_gen = g;
 		} else {
@@ -912,36 +912,101 @@ so_wait_common(uint32_t *handles, const uint64_t *points, unsigned count, int64_
 			}
 		}
 	}
+	if (hit_idx_out) *hit_idx_out = hit_idx;
+	return need_gen;
+}
+
+static int
+so_wait_common(uint32_t *handles, const uint64_t *points, unsigned count, int64_t timeout, unsigned flags, uint32_t *first)
+{
+	if (first) *first = 0;
+	if (!handles || count == 0) return 0;
+
+	bool wait_all = (flags & (1u << 0)) != 0;   /* DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL */
+	bool wait_avail = (flags & (1u << 2)) != 0; /* DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE */
+	uint32_t hit_idx = 0;
+
+	uint64_t now_ns = p_now_us() * 1000ULL;
+	bool poll_only = (timeout <= 0 || (uint64_t)timeout <= now_ns);
+
+	pthread_mutex_lock(&g_so_lock);
+	uint64_t need_gen = so_eval_need_locked(handles, points, count, wait_all, &hit_idx);
+	if (need_gen == UINT64_MAX && !poll_only) {
+		/* Wait briefly for a concurrent submit thread to publish the fence/timeline point. */
+		uint64_t rem_ns = (uint64_t)timeout - now_ns;
+		if (rem_ns > 5000000000ULL) rem_ns = 5000000000ULL;
+		struct timespec rt;
+		clock_gettime(CLOCK_REALTIME, &rt);
+		uint64_t wake_ns = (uint64_t)rt.tv_sec * 1000000000ULL + (uint64_t)rt.tv_nsec + rem_ns;
+		struct timespec abs_rt;
+		abs_rt.tv_sec = (time_t)(wake_ns / 1000000000ULL);
+		abs_rt.tv_nsec = (long)(wake_ns % 1000000000ULL);
+		while (need_gen == UINT64_MAX) {
+			int wrc = pthread_cond_timedwait(&g_so_cond, &g_so_lock, &abs_rt);
+			need_gen = so_eval_need_locked(handles, points, count, wait_all, &hit_idx);
+			if (wrc == ETIMEDOUT) break;
+		}
+	}
 	pthread_mutex_unlock(&g_so_lock);
 
 	if (first && !wait_all) *first = hit_idx;
-	if (need_gen == 0) {
+	if (need_gen == UINT64_MAX) {
+		g_so_w_busy++;
+		errno = ETIME;
+		return -ETIME;
+	}
+	if (wait_avail || need_gen == 0) {
 		g_so_w_hit++;
 		return 0;
 	}
-	if (need_gen != UINT64_MAX &&
-	    need_gen <= __atomic_load_n(&g_last_done_gen, __ATOMIC_RELAXED)) {
+	if (need_gen <= __atomic_load_n(&g_last_done_gen, __ATOMIC_RELAXED)) {
 		g_so_w_hit++;
 		return 0;
 	}
 
-	uint64_t target = (need_gen == UINT64_MAX) ? 0 : need_gen;
-	uint64_t now_ns = p_now_us() * 1000ULL;
-	uint32_t poll_only = (timeout <= 0 || (uint64_t)timeout <= now_ns) ? 1u : 0u;
 	if (!poll_only) g_so_w_block++;
-	int err = hakios_wait_gen(target, poll_only, NULL, NULL);
-	if (err == 0) g_so_w_hit++;
-	else g_so_w_busy++;
-	return err == 0 ? 0 : -ETIME;
+	int err = hakios_wait_gen(need_gen, poll_only ? 1u : 0u, NULL, NULL);
+	if (err == 0) {
+		g_so_w_hit++;
+		return 0;
+	}
+	g_so_w_busy++;
+	errno = ETIME;
+	return -ETIME;
 }
 
 int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
 {
-	(void)fd; (void)flags;
-	uint32_t h = __atomic_fetch_add(&g_next_syncobj, 1, __ATOMIC_RELAXED);
+	(void)fd;
+	if (!handle) {
+		errno = EINVAL;
+		return -1;
+	}
 	pthread_mutex_lock(&g_so_lock);
-	tl_free(h);
-	so_set_gen(h, 0);
+	uint32_t h = 0;
+	if (g_so_free_head != 0) {
+		h = g_so_free_head;
+		g_so_free_head = g_so_tab[h - 1u].next_free;
+	} else {
+		if (g_so_used >= g_so_cap) {
+			uint32_t new_cap = g_so_cap ? (g_so_cap * 2u) : HAKIOS_SO_INIT_CAP;
+			struct hakios_so *ntab = (struct hakios_so *)realloc(g_so_tab, (size_t)new_cap * sizeof(*ntab));
+			if (!ntab) {
+				pthread_mutex_unlock(&g_so_lock);
+				errno = ENOMEM;
+				return -1;
+			}
+			memset(ntab + g_so_cap, 0, (size_t)(new_cap - g_so_cap) * sizeof(*ntab));
+			g_so_tab = ntab;
+			g_so_cap = new_cap;
+		}
+		h = ++g_so_used;
+	}
+	struct hakios_so *s = &g_so_tab[h - 1u];
+	s->in_use = 1;
+	s->next_free = 0;
+	s->tl = NULL;
+	s->gen = (flags & DRM_SYNCOBJ_CREATE_SIGNALED) ? 0ULL : UINT64_MAX;
 	pthread_mutex_unlock(&g_so_lock);
 	*handle = h;
 	return 0;
@@ -951,8 +1016,15 @@ int drmSyncobjDestroy(int fd, uint32_t handle)
 {
 	(void)fd;
 	pthread_mutex_lock(&g_so_lock);
-	tl_free(handle);
-	so_set_gen(handle, 0);
+	struct hakios_so *s = so_lookup_locked(handle);
+	if (s) {
+		free(s->tl);
+		s->tl = NULL;
+		s->in_use = 0;
+		s->gen = UINT64_MAX;
+		s->next_free = g_so_free_head;
+		g_so_free_head = handle;
+	}
 	pthread_mutex_unlock(&g_so_lock);
 	return 0;
 }
@@ -962,8 +1034,12 @@ int drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count)
 	(void)fd;
 	pthread_mutex_lock(&g_so_lock);
 	for (uint32_t i = 0; handles && i < count; i++) {
-		tl_free(handles[i]);
-		so_set_gen(handles[i], 0);
+		struct hakios_so *s = so_lookup_locked(handles[i]);
+		if (s) {
+			free(s->tl);
+			s->tl = NULL;
+			s->gen = UINT64_MAX;
+		}
 	}
 	pthread_mutex_unlock(&g_so_lock);
 	return 0;
@@ -973,7 +1049,10 @@ int drmSyncobjSignal(int fd, const uint32_t *handles, uint32_t count)
 {
 	(void)fd;
 	pthread_mutex_lock(&g_so_lock);
-	for (uint32_t i = 0; handles && i < count; i++) so_set_gen(handles[i], 0);
+	for (uint32_t i = 0; handles && i < count; i++) {
+		so_set_gen_locked(handles[i], 0ULL);
+	}
+	pthread_cond_broadcast(&g_so_cond);
 	pthread_mutex_unlock(&g_so_lock);
 	return 0;
 }
@@ -983,14 +1062,17 @@ int drmSyncobjTimelineSignal(int fd, const uint32_t *handles, uint64_t *points, 
 	(void)fd;
 	pthread_mutex_lock(&g_so_lock);
 	for (uint32_t i = 0; handles && i < count; i++) {
+		struct hakios_so *s = so_lookup_locked(handles[i]);
+		if (!s) continue;
 		uint64_t pt = points ? points[i] : 0;
 		if (pt > 0) {
-			struct hakios_tl *t = tl_get_or_alloc(handles[i]);
+			struct hakios_tl *t = tl_ensure_locked(s);
 			if (t && pt > t->signaled_pt) t->signaled_pt = pt;
 		} else {
-			so_set_gen(handles[i], 0);
+			s->gen = 0ULL;
 		}
 	}
+	pthread_cond_broadcast(&g_so_cond);
 	pthread_mutex_unlock(&g_so_lock);
 	return 0;
 }
@@ -1024,12 +1106,16 @@ int drmSyncobjTransfer(int fd, uint32_t dst, uint64_t dst_point, uint32_t src, u
 {
 	(void)fd; (void)flags;
 	pthread_mutex_lock(&g_so_lock);
-	uint64_t sg = src_point ? tl_get_gen(src, src_point) : so_get_gen(src);
-	if (dst_point > 0) {
-		tl_record(dst, dst_point, sg);
-	} else {
-		so_set_gen(dst, sg);
+	uint64_t sg = src_point ? tl_get_gen_locked(src, src_point) : so_get_gen_locked(src);
+	struct hakios_so *d = so_lookup_locked(dst);
+	if (d) {
+		if (dst_point > 0) {
+			tl_record_locked(d, dst_point, sg);
+		} else {
+			d->gen = sg;
+		}
 	}
+	pthread_cond_broadcast(&g_so_cond);
 	pthread_mutex_unlock(&g_so_lock);
 	return 0;
 }
@@ -1042,18 +1128,15 @@ int drmSyncobjQuery(int fd, uint32_t *handles, uint64_t *points, uint32_t handle
 	(void)hakios_wait_gen(0, 2u, &done_gen, &cur_gen);
 	pthread_mutex_lock(&g_so_lock);
 	for (uint32_t i = 0; i < handle_count; i++) {
-		struct hakios_tl *t = tl_find(handles[i]);
-		if (t) {
-			points[i] = tl_query_done(t, done_gen);
+		struct hakios_so *s = so_lookup_locked(handles[i]);
+		if (s && s->tl) {
+			points[i] = tl_query_done_locked(s->tl, done_gen);
+			g_so_q_hit++;
+		} else if (s && s->gen != UINT64_MAX && s->gen <= done_gen) {
+			points[i] = UINT64_MAX;
 			g_so_q_hit++;
 		} else {
-			uint64_t g = so_get_gen(handles[i]);
-			if (g != UINT64_MAX && g <= done_gen) {
-				points[i] = UINT64_MAX;
-				g_so_q_hit++;
-			} else {
-				points[i] = 0;
-			}
+			points[i] = 0;
 		}
 	}
 	pthread_mutex_unlock(&g_so_lock);

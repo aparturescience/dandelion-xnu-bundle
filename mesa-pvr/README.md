@@ -5,13 +5,13 @@ This directory contains the reproducible Mesa patchset used to build hardware-ac
 ## Contents
 
 - `patches/mesa-26.3.2-hakios-pvr.patch` — diff against upstream Mesa 26.3.2 (PVR Vulkan driver, Zink, EGL, DRI, runtime fixes)
-- `files/src/hakios-drm/` — IOKit `HakiosPVR` libdrm shim (`hakios_drm_pvr.c`) with per-point timeline syncobj tracking (`g_tls[32]`) and fence-aware `kPvrVmUnmap`
+- `files/src/hakios-drm/` — IOKit `HakiosPVR` libdrm shim (`hakios_drm_pvr.c`) with collision-free dynamic syncobj table + per-handle timeline ring (`HAKIOS_TL_RING=512`) and fence-aware `kPvrVmUnmap`
 - `cross-ios.ini` — Meson cross file for `arm64-apple-ios16.5`
 
 ## Key optimizations included (`zink55`–`zink64`)
 
-- Per-point timeline syncobj ring (`g_tls[32]`, `HAKIOS_TL_RING=256`) matching Zink's single timeline semaphore (`screen->sem`)
-- GPU retirement fence guards (`retire_gen <= done_gen`) on `pvr_bo_pool` (`512` slots / `112 MiB`) and `pvr_rt_dataset` pool (`256` slots)
+- Collision-free dynamic syncobj handle table (`g_so_tab` + freelist) with per-handle timeline ring (`HAKIOS_TL_RING=512`), `DRM_SYNCOBJ_CREATE_SIGNALED`/`Reset`/`WAIT_AVAILABLE` support, and condvar `WAIT_FOR_SUBMIT`
+- GPU retirement fence guards (`retire_gen <= done_gen`) on `pvr_bo_pool` (`512` slots / `112 MiB`, `CPU_MAPPED || 0` only) and `pvr_rt_dataset` pool (`160` slots, retired-first + fence-aware eviction)
 - Fence-aware `kPvrVmUnmap` (`hakios_vm_unmap_ex`) and 128-entry deferred VMA unmap ring in `pvr_unbind_memory()` (zero-wait, GPU-fence safe) (`vkDestroyBuffer`/`vkDestroyImage`)
 - Zink `threaded_context` and `threaded_submit` disabled on `__APPLE__` to cut per-frame lock/flush overhead
 - Exact-key cache of compiled EOT USC shaders (`pvr_usc_eot_binary()`, 64 entries) — dynamic render passes no longer re-run NIR→PCO→USC for the same EOT state
