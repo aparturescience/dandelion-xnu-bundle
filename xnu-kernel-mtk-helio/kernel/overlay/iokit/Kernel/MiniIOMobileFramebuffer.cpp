@@ -1174,8 +1174,8 @@ IOMobileFramebuffer::reportFrameTimes(void)
 		}
 	}
 	if (total != 0) {
-		IOLog("MiniIOMobileFramebuffer: from one frame to the next: %u times under 10 ms, %u under 18, %u under 26, %u under 35, "
-		    "%u longer (the longest %u ms); half under %u ms, 95 in 100 under %u ms; %u pauses\n", within[0], within[1],
+		hakios_keep("MiniIOMobileFramebuffer: from one frame to the next: %u times under 10 ms, %u under 18, %u under 26, %u under 35, "
+		    "%u longer (the longest %u ms); half under %u ms, 95 in 100 under %u ms; %u pauses", within[0], within[1],
 		    within[2], within[3], within[4], fFrameLongest, half, most, fFramePauses);
 	}
 	/*
@@ -1466,7 +1466,9 @@ IOMobileFramebuffer::presenter(void)
 				MiniIOSurfaceDrop(surfaces[layer]);
 			}
 		}
-		MiniIOSurfaceClearKept();               /* (the next frame is some milliseconds away) */
+		/* Kept surfaces are cleared asynchronously by MiniIOSurface's background callout
+		 * (SURFACE_CLEAR_MS) or on-demand in surfaceMemory(); do not burn 4.9 MB of DRAM
+		 * bandwidth synchronously on the display presenter thread after every swap. */
 	}
 }
 
@@ -1799,9 +1801,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 			hakios_keep("MiniIOMobileFramebuffer: core %d runs at %u MHz", core, mhz);
 		}
 		if (gFBStats) {
-			IOLog("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
+			hakios_keep("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
 			    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
-			    "%u gave up; %u swaps came a refresh late themselves\n", fStatFrames, nanos / NSEC_PER_MSEC,
+			    "%u gave up; %u swaps came a refresh late themselves", fStatFrames, nanos / NSEC_PER_MSEC,
 			    fStatFrames * NSEC_PER_SEC / nanos, drawing / fStatFrames / NSEC_PER_USEC,
 			    waiting / fStatFrames / NSEC_PER_USEC, fStatOnBeat, fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0,
 			    fStatHeld, fStatLost, fStatSwapsLate);

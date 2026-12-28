@@ -23,6 +23,31 @@
 #include <vm/vm_shared_region.h>
 
 extern char *proc_name_address(struct proc *p);
+extern int proc_pid(struct proc *p);
+
+/* Lean DEVELOPMENT config stubs when DTrace / XNUPOST / IOTRACKING are trimmed out. */
+#if !CONFIG_DTRACE
+vm_offset_t
+thread_get_kernel_stack(thread_t thread)
+{
+	return (thread != THREAD_NULL) ? thread->kernel_stack : 0;
+}
+#endif
+#if !CONFIG_XNUPOST
+boolean_t vm_tests_in_progress = FALSE;
+#endif
+#if !IOTRACKING
+void
+zone_leaks_scan(uintptr_t *instances, uint32_t count, uint32_t zoneSize, uint32_t *found)
+{
+	(void)instances;
+	(void)count;
+	(void)zoneSize;
+	if (found) {
+		*found = 0;
+	}
+}
+#endif
 
 void user_exception_trace(exception_type_t exception, mach_exception_data_t code, mach_msg_type_number_t count, thread_t thread);
 

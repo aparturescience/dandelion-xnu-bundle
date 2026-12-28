@@ -486,7 +486,7 @@ pvr_stream_parse(const uint8_t *stream, uint32_t stream_len,
 #define PVR_MAX_HWRTS      512u
 #define PVR_MAX_CONTEXTS   64u
 #define PVR_BUFFER_MAX     (256ULL << 20)
-#define PVR_CCCB_SIZE      32768u /* 32 KB (size_log2 = 15) */
+#define PVR_CCCB_SIZE      65536u /* 64 KB (size_log2 = 16) */
 
 #define PVR_VM_MAP_BUCKETS 256u
 
@@ -538,7 +538,9 @@ struct pvr_freelist_slot {
 	uint64_t                   bo_off;
 	uint64_t                   gpu_addr;
 	IOBufferMemoryDescriptor  *pm_backing; /* physical PM pages */
+	uint64_t                   pm_bytes;
 	struct pvr_fw_obj          fw_obj;     /* rogue_fwif_freelist */
+	uint64_t                   last_use_gen;
 };
 
 struct pvr_hwrt_slot {
@@ -547,6 +549,7 @@ struct pvr_hwrt_slot {
 	uint32_t          height;
 	uint32_t          samples;
 	uint32_t          layers;
+	uint32_t          fl_handles[2];
 	struct pvr_fw_obj common_fw;
 	struct pvr_fw_obj rt_fw[2];
 	struct pvr_fw_obj srtc_fw[2];
@@ -585,7 +588,9 @@ struct pvr_fence_ent {
 	uint32_t seq;
 	void *owner;
 };
-static struct pvr_fence_ent gPvrFences[32];
+#define PVR_FENCE_RING_SIZE 128u
+#define PVR_FENCE_RING_MASK (PVR_FENCE_RING_SIZE - 1u)
+static struct pvr_fence_ent gPvrFences[PVR_FENCE_RING_SIZE];
 static uint32_t gPvrFenceIdx;
 static uint64_t gPvrFenceGen;
 static uint32_t gPvrFenceWaiters;
@@ -758,7 +763,7 @@ pvr_query_done_gen(uint64_t *done_out, uint64_t *cur_out)
 	IOLockLock(gPvrFenceLock);
 	uint64_t cur = gPvrFenceGen;
 	uint64_t min_pending = cur + 1ULL;
-	for (uint32_t i = 0; i < 32u; i++) {
+	for (uint32_t i = 0; i < PVR_FENCE_RING_SIZE; i++) {
 		struct pvr_fence_ent *fe = &gPvrFences[i];
 		if (fe->gen != 0 && fe->ufo != NULL) {
 			__asm__ volatile("dmb ld" ::: "memory");
@@ -790,13 +795,32 @@ hakios_pvr_wait_fence(uint64_t target_gen, uint32_t timeout_ms)
 	if (target_gen == 0 || gPvrFenceLock == NULL) {
 		return;
 	}
-	struct pvr_fence_ent snap[32];
+	struct {
+		volatile uint32_t *ufo;
+		uint32_t seq;
+	} snap[64];
 	uint32_t n = 0;
 	IOLockLock(gPvrFenceLock);
-	for (uint32_t i = 0; i < 32u; i++) {
+	for (uint32_t i = 0; i < PVR_FENCE_RING_SIZE; i++) {
 		if (gPvrFences[i].gen != 0 && gPvrFences[i].gen <= target_gen &&
 		    gPvrFences[i].ufo != NULL) {
-			snap[n++] = gPvrFences[i];
+			volatile uint32_t *u = gPvrFences[i].ufo;
+			uint32_t s = gPvrFences[i].seq;
+			bool merged = false;
+			for (uint32_t k = 0; k < n; k++) {
+				if (snap[k].ufo == u) {
+					if ((int32_t)(s - snap[k].seq) > 0) {
+						snap[k].seq = s;
+					}
+					merged = true;
+					break;
+				}
+			}
+			if (!merged && n < 64u) {
+				snap[n].ufo = u;
+				snap[n].seq = s;
+				n++;
+			}
 		}
 	}
 	if (n == 0) {
@@ -891,11 +915,18 @@ HakiosPVRStart(void)
 #define PVR_BO_POOL_MAX     512u
 #define PVR_BO_POOL_MAX_SZ  (32ULL << 20)
 #define PVR_BO_POOL_LIMIT   (112ULL << 20)
-#define PVR_HWRT_POOL_MAX   16u
+#define PVR_HWRT_POOL_MAX   32u
+#define PVR_FL_POOL_MAX     32u
 
 struct pvr_hwrt_pool_ent {
 	struct pvr_fw_obj common_fw;
 	struct pvr_fw_obj rt_fw[2];
+};
+
+struct pvr_fl_pool_ent {
+	struct pvr_fw_obj         fw_obj;
+	IOBufferMemoryDescriptor *pm_backing;
+	uint64_t                  pm_bytes;
 };
 
 class HakiosPVRUserClient : public IOUserClient
@@ -913,8 +944,18 @@ class HakiosPVRUserClient : public IOUserClient
 	uint32_t                  fBoPoolLru;
 	struct pvr_hwrt_pool_ent  fHwrtPool[PVR_HWRT_POOL_MAX];
 	uint32_t                  fHwrtPoolCnt;
+	struct pvr_fl_pool_ent    fFlPool[PVR_FL_POOL_MAX];
+	uint32_t                  fFlPoolCnt;
 	uint32_t                  fNextBuffer;
 	uint32_t                  fRequests;
+	uint32_t                  fHwrtCreates;
+	uint32_t                  fHwrtDestroys;
+	uint32_t                  fFlCreates;
+	uint32_t                  fFlDestroys;
+	uint32_t                  fHwrtHighWater;
+	uint32_t                  fClientSubmits;
+
+	void logPoolState(const char *tag);
 
 	struct pvr_bo *getBO(uint32_t handle);
 	void freeBO(struct pvr_bo *b, uint32_t *evict = NULL, uint32_t *evict_cnt = NULL, uint32_t evict_max = 0);
@@ -923,6 +964,7 @@ class HakiosPVRUserClient : public IOUserClient
 	void destroyHwrtSlot(struct pvr_hwrt_slot *hw);
 	void destroyQueueSlot(struct pvr_queue_slot *q, uint32_t fw_ctx_addr);
 	void destroyCtxSlot(struct pvr_ctx_slot *ctx);
+	void emitCrossQueueFences(struct pvr_queue_slot *dst_q, struct pvr_queue_slot *skip_q);
 	bool waitAllQueuesIdle(uint32_t timeout_ms, bool poll_only);
 	bool waitVmQueuesIdle(uint32_t vm_handle, uint32_t timeout_ms);
 	void reconstructPendingFreeLists(void);
@@ -1080,15 +1122,45 @@ HakiosPVRUserClient::destroyVmSlot(struct pvr_vm_slot *vs)
 }
 
 void
+HakiosPVRUserClient::logPoolState(const char *tag)
+{
+	uint32_t nh = 0, nf = 0, nc = 0, nv = 0, nb = 0;
+	for (uint32_t i = 0; fHwrts && i < PVR_MAX_HWRTS; i++) nh += fHwrts[i].used != 0;
+	for (uint32_t i = 0; fFreeLists && i < PVR_MAX_FREELISTS; i++) nf += fFreeLists[i].used != 0;
+	for (uint32_t i = 0; fCtxs && i < PVR_MAX_CONTEXTS; i++) nc += fCtxs[i].used != 0;
+	for (uint32_t i = 0; fVmSlots && i < PVR_MAX_VM_CTXS; i++) nv += fVmSlots[i].vm != NULL;
+	for (uint32_t i = 0; fBuffers && i < PVR_MAX_BUFFERS; i++) nb += fBuffers[i].memory != NULL;
+	hakios_keep("HakiosPVR: %s hwrt=%u fl=%u ctx=%u vm=%u bo=%u hwrtPool=%u fwPages=%u hC=%u hD=%u fC=%u fD=%u",
+	    tag, nh, nf, nc, nv, nb, fHwrtPoolCnt, mtk_pvr_fw_used_pages(),
+	    fHwrtCreates, fHwrtDestroys, fFlCreates, fFlDestroys);
+}
+
+void
 HakiosPVRUserClient::destroyFreeListSlot(struct pvr_freelist_slot *fl)
 {
 	if (!fl->used) {
 		return;
 	}
-	(void)waitAllQueuesIdle(5000u, false);
+	fFlDestroys++;
+	if (fl->last_use_gen != 0) {
+		uint64_t done = 0, cur = 0;
+		pvr_query_done_gen(&done, &cur);
+		if (fl->last_use_gen > done) {
+			hakios_pvr_wait_fence(fl->last_use_gen, 5000u);
+		}
+	}
 	pvr_send_cleanup(PVR_CLEANUP_FREELIST, fl->fw_obj.fw_addr);
-	mtk_pvr_fw_free_obj(&fl->fw_obj);
-	OSSafeReleaseNULL(fl->pm_backing);
+	if (fl->pm_backing != NULL && fl->fw_obj.va != 0 &&
+	    fl->pm_bytes > 0 && fl->pm_bytes <= (256u * 1024u) &&
+	    fFlPoolCnt < PVR_FL_POOL_MAX) {
+		struct pvr_fl_pool_ent *e = &fFlPool[fFlPoolCnt++];
+		e->fw_obj = fl->fw_obj;
+		e->pm_backing = fl->pm_backing;
+		e->pm_bytes = fl->pm_bytes;
+	} else {
+		mtk_pvr_fw_free_obj(&fl->fw_obj);
+		OSSafeReleaseNULL(fl->pm_backing);
+	}
 	bzero(fl, sizeof(*fl));
 }
 
@@ -1098,6 +1170,7 @@ HakiosPVRUserClient::destroyHwrtSlot(struct pvr_hwrt_slot *hw)
 	if (!hw->used) {
 		return;
 	}
+	fHwrtDestroys++;
 	for (int i = 0; i < 2; i++) {
 		if (hw->last_fq[i] != NULL) {
 			(void)pvr_wait_ufo(hw->last_fq[i], hw->last_fseq[i], 5000u);
@@ -1141,7 +1214,7 @@ HakiosPVRUserClient::destroyQueueSlot(struct pvr_queue_slot *q, uint32_t fw_ctx_
 		while (gPvrFenceWaiters > 0) {
 			IOLockSleep(gPvrFenceLock, &gPvrFenceWaiters, THREAD_UNINT);
 		}
-		for (uint32_t i = 0; i < 32u; i++) {
+		for (uint32_t i = 0; i < PVR_FENCE_RING_SIZE; i++) {
 			if (gPvrFences[i].owner == q) {
 				bzero(&gPvrFences[i], sizeof(gPvrFences[i]));
 			}
@@ -1153,6 +1226,32 @@ HakiosPVRUserClient::destroyQueueSlot(struct pvr_queue_slot *q, uint32_t fw_ctx_
 	mtk_pvr_fw_free_obj(&q->cccb);
 	mtk_pvr_fw_free_obj(&q->cccb_ctl);
 	bzero(q, sizeof(*q));
+}
+
+void
+HakiosPVRUserClient::emitCrossQueueFences(struct pvr_queue_slot *dst_q, struct pvr_queue_slot *skip_q)
+{
+	if (fCtxs == NULL) {
+		return;
+	}
+	for (uint32_t c = 0; c < PVR_MAX_CONTEXTS; c++) {
+		if (!fCtxs[c].used) continue;
+		for (uint32_t qi = 0; qi < 2u; qi++) {
+			struct pvr_queue_slot *oq = &fCtxs[c].q[qi];
+			if (!oq->used || oq == dst_q || oq == skip_q ||
+			    (int32_t)(oq->seqno - oq->done_seq) <= 0) {
+				continue;
+			}
+			volatile uint32_t *ou = (volatile uint32_t *)oq->timeline_ufo.va;
+			__asm__ volatile("dmb ld" ::: "memory");
+			uint32_t ocur = *ou;
+			oq->done_seq = ocur;
+			if ((int32_t)(ocur - oq->seqno) < 0) {
+				struct rogue_fwif_ufo dep = { oq->timeline_ufo.fw_addr, oq->seqno };
+				pvr_cccb_write(dst_q, PVR_CCB_CMD_FENCE_PR, &dep, sizeof(dep), 0, 0);
+			}
+		}
+	}
 }
 
 bool
@@ -1409,7 +1508,8 @@ HakiosPVRUserClient::handleDevQuery(struct drm_pvr_ioctl_dev_query_args *args)
 
 /* ---- BO & VM ---- */
 
-static uint64_t gStatSubCnt, gStatPaired, gStatTripled, gStatSingle, gStatSubUs, gStatWaitUs, gStatMmuCnt, gStatMmuUs, gStatMaxWaitUs;
+static uint64_t gStatSubCnt, gStatPaired, gStatTripled, gStatSingle, gStatAsyncSingle, gStatHwFence, gStatWaitBp;
+static uint64_t gStatSubUs, gStatWaitUs, gStatMmuCnt, gStatMmuUs, gStatMaxWaitUs;
 static uint64_t gStatMapCnt, gStatMapUs;
 static uint64_t gIoCnt[8], gIoUs[8], gIoLockWaitUs, gIoMaxSubUs;
 static uint64_t gBoHit, gBoMiss, gBoZeroUs;
@@ -1678,16 +1778,29 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 	}
 	struct pvr_freelist_slot *fl = &fFreeLists[slot_idx - 1u];
 
-	/* Allocate physical backing memory for initial_num_pages * 4 KB PM pages */
+	/* Allocate physical backing memory for initial_num_pages * 4 KB PM pages (or reuse pooled) */
 	uint64_t pm_bytes = round_page_64((uint64_t)args->initial_num_pages * PVR_PM_PAGE_SIZE);
-	IOBufferMemoryDescriptor *pm_mem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
-	    kIODirectionInOut | kIOMapWriteCombineCache, (vm_size_t)pm_bytes, PAGE_SIZE);
-	if (pm_mem == NULL) {
-		return kIOReturnNoMemory;
+	IOBufferMemoryDescriptor *pm_mem = NULL;
+	bool fl_from_pool = false;
+	for (uint32_t pi = 0; pi < fFlPoolCnt; pi++) {
+		if (fFlPool[pi].pm_bytes == pm_bytes) {
+			fl->fw_obj = fFlPool[pi].fw_obj;
+			pm_mem = fFlPool[pi].pm_backing;
+			fFlPool[pi] = fFlPool[--fFlPoolCnt];
+			fl_from_pool = true;
+			break;
+		}
 	}
-	if (!mtk_pvr_fw_alloc_obj(&fl->fw_obj, sizeof(struct rogue_fwif_freelist))) {
-		pm_mem->release();
-		return kIOReturnNoMemory;
+	if (!fl_from_pool) {
+		pm_mem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+		    kIODirectionInOut | kIOMapWriteCombineCache, (vm_size_t)pm_bytes, PAGE_SIZE);
+		if (pm_mem == NULL) {
+			return kIOReturnNoMemory;
+		}
+		if (!mtk_pvr_fw_alloc_obj(&fl->fw_obj, sizeof(struct rogue_fwif_freelist))) {
+			pm_mem->release();
+			return kIOReturnNoMemory;
+		}
 	}
 
 	/* Fill page_list entries (4 KB physical PFNs) into fl_bo starting at (max_pages - initial_num_pages) */
@@ -1747,6 +1860,7 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 	fl->bo_off = bo_off;
 	fl->gpu_addr = args->free_list_gpu_addr;
 	fl->pm_backing = pm_mem;
+	fl->pm_bytes = pm_bytes;
 
 	struct rogue_fwif_freelist *fw = (struct rogue_fwif_freelist *)fl->fw_obj.va;
 	bzero(fw, sizeof(*fw));
@@ -1763,6 +1877,7 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 	    ~((uint64_t)PVR_FREELIST_ALIGN_BYTES - 1ULL);
 	mtk_pvr_fw_flush(fl->fw_obj.va, sizeof(*fw));
 
+	fFlCreates++;
 	args->handle = slot_idx;
 	{
 		struct pvr_fl_rec *rec = &gLastFL[gLastFLIdx++ & 7u];
@@ -1832,6 +1947,8 @@ HakiosPVRUserClient::handleCreateHwrt(struct drm_pvr_ioctl_create_hwrt_dataset_a
 	hw->height = args->height;
 	hw->samples = args->samples;
 	hw->layers = args->layers;
+	hw->fl_handles[0] = args->free_list_handles[0];
+	hw->fl_handles[1] = args->free_list_handles[1];
 
 	bool hwrt_from_pool = false;
 	if (args->layers == 1u && fHwrtPoolCnt > 0) {
@@ -1909,7 +2026,15 @@ HakiosPVRUserClient::handleCreateHwrt(struct drm_pvr_ioctl_create_hwrt_dataset_a
 		mtk_pvr_fw_flush(hw->rt_fw[i].va, sizeof(*rt));
 	}
 	hw->used = true;
+	fHwrtCreates++;
 	args->handle = slot_idx;
+	{
+		uint32_t live = (fHwrtCreates >= fHwrtDestroys) ? (fHwrtCreates - fHwrtDestroys) : 0u;
+		if (live >= fHwrtHighWater + 64u) {
+			fHwrtHighWater = live;
+			logPoolState("hwm");
+		}
+	}
 	return kIOReturnSuccess;
 }
 
@@ -2334,36 +2459,51 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 			struct pvr_queue_slot *fq = &ctx->q[1];
 			struct pvr_hwrt_slot *hw = &fHwrts[j->hwrt.set_handle - 1u];
 			uint32_t di = j->hwrt.data_index;
+			bool need_same_fq_hw_fence = false;
+			uint32_t hw_fseq = 0;
 			if (hw->last_fq[di] != NULL) {
 				volatile uint32_t *lu = (volatile uint32_t *)hw->last_fq[di]->timeline_ufo.va;
 				__asm__ volatile("dmb ld" ::: "memory");
 				uint32_t lcur = *lu;
-				if ((int32_t)(lcur - hw->last_fseq[di]) < 0) {
-					uint64_t tw0 = pvr_now_us();
-					(void)pvr_wait_ufo(hw->last_fq[di], hw->last_fseq[di], 5000u);
-					uint64_t twd = pvr_now_us() - tw0;
-					gStatWaitUs += twd;
-					if (twd > gStatMaxWaitUs) gStatMaxWaitUs = twd;
-					__asm__ volatile("dmb ld" ::: "memory");
-					lcur = *lu;
-				}
 				hw->last_fq[di]->done_seq = lcur;
+				if ((int32_t)(lcur - hw->last_fseq[di]) < 0 && hw->last_fq[di] == fq) {
+					need_same_fq_hw_fence = true;
+					hw_fseq = hw->last_fseq[di];
+				}
 			}
 			{
 				volatile uint32_t *fu = (volatile uint32_t *)fq->timeline_ufo.va;
 				__asm__ volatile("dmb ld" ::: "memory");
 				uint32_t fcur = *fu;
-				if ((int32_t)(fq->seqno - fcur) >= 8) {
-					uint32_t wait_target = fq->seqno - 7u;
+				if ((int32_t)(fq->seqno - fcur) >= 32) {
+					uint32_t wait_target = fq->seqno - 31u;
 					uint64_t tw0 = pvr_now_us();
 					(void)pvr_wait_ufo(fq, wait_target, 5000u);
 					uint64_t twd = pvr_now_us() - tw0;
 					gStatWaitUs += twd;
+					gStatWaitBp++;
 					if (twd > gStatMaxWaitUs) gStatMaxWaitUs = twd;
 					__asm__ volatile("dmb ld" ::: "memory");
 					fcur = *fu;
 				}
 				fq->done_seq = fcur;
+			}
+			{
+				volatile uint32_t *gu = (volatile uint32_t *)gq->timeline_ufo.va;
+				__asm__ volatile("dmb ld" ::: "memory");
+				uint32_t gcur = *gu;
+				if ((int32_t)(gq->seqno - gcur) >= 32) {
+					uint32_t wait_target = gq->seqno - 31u;
+					uint64_t tw0 = pvr_now_us();
+					(void)pvr_wait_ufo(gq, wait_target, 5000u);
+					uint64_t twd = pvr_now_us() - tw0;
+					gStatWaitUs += twd;
+					gStatWaitBp++;
+					if (twd > gStatMaxWaitUs) gStatMaxWaitUs = twd;
+					__asm__ volatile("dmb ld" ::: "memory");
+					gcur = *gu;
+				}
+				gq->done_seq = gcur;
 			}
 			uint32_t gseq = ++gq->seqno;
 			uint32_t fseq = ++fq->seqno;
@@ -2379,6 +2519,14 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 
 			struct rogue_fwif_ufo ufo_g = { gq->timeline_ufo.fw_addr, gseq };
 			struct rogue_fwif_ufo ufo_f = { fq->timeline_ufo.fw_addr, fseq };
+			/* Order in GPU firmware (no CPU wait): wait for prior FRAG on same HWRT slot
+			 * and any pending TRANSFER_FRAG/COMPUTE/other-context queues before GEOM. */
+			if (need_same_fq_hw_fence) {
+				struct rogue_fwif_ufo ufo_hw = { fq->timeline_ufo.fw_addr, hw_fseq };
+				pvr_cccb_write(gq, PVR_CCB_CMD_FENCE_PR, &ufo_hw, sizeof(ufo_hw), 0, 0);
+				gStatHwFence++;
+			}
+			emitCrossQueueFences(gq, fq);
 			pvr_cccb_write(gq, PVR_CCB_CMD_GEOM, &gcmd, sizeof(gcmd), gref, gref);
 			pvr_cccb_write(gq, PVR_CCB_CMD_UPDATE, &ufo_g, sizeof(ufo_g), 0, 0);
 			pvr_rec_job(gref, 0, ctx->ctx_id, j->hwrt.set_handle, j->flags, j->cmd_stream_len,
@@ -2416,15 +2564,25 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 			if (ok_wait) {
 				hw->last_fq[di] = fq;
 				hw->last_fseq[di] = fseq;
+				uint64_t kick_gen = 0;
 				if (gPvrFenceLock != NULL) {
 					IOLockLock(gPvrFenceLock);
-					uint64_t gen = ++gPvrFenceGen;
-					struct pvr_fence_ent *fe = &gPvrFences[gPvrFenceIdx++ & 31u];
-					fe->gen = gen;
+					kick_gen = ++gPvrFenceGen;
+					struct pvr_fence_ent *fe = &gPvrFences[gPvrFenceIdx++ & PVR_FENCE_RING_MASK];
+					fe->gen = kick_gen;
 					fe->ufo = (volatile uint32_t *)fq->timeline_ufo.va;
 					fe->seq = fseq;
 					fe->owner = fq;
 					IOLockUnlock(gPvrFenceLock);
+				}
+				if (kick_gen != 0) {
+					for (int k = 0; k < 2; k++) {
+						uint32_t fh = hw->fl_handles[k];
+						if (fh > 0 && fh <= PVR_MAX_FREELISTS && fFreeLists[fh - 1u].used &&
+						    kick_gen > fFreeLists[fh - 1u].last_use_gen) {
+							fFreeLists[fh - 1u].last_use_gen = kick_gen;
+						}
+					}
 				}
 			} else {
 				OSIncrementAtomic((SInt32 *)&gPvrSubmitFails);
@@ -2641,7 +2799,28 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 			ret = kIOReturnBadArgument;
 			break;
 		}
-		(void)waitAllQueuesIdle(5000u, false);
+		bool async_single = (j->type == DRM_PVR_JOB_TYPE_TRANSFER_FRAG ||
+		    j->type == DRM_PVR_JOB_TYPE_COMPUTE);
+		if (async_single) {
+			volatile uint32_t *qu = (volatile uint32_t *)q->timeline_ufo.va;
+			__asm__ volatile("dmb ld" ::: "memory");
+			uint32_t qcur = *qu;
+			if ((int32_t)(q->seqno - qcur) >= 32) {
+				uint32_t wait_target = q->seqno - 31u;
+				uint64_t tw0 = pvr_now_us();
+				(void)pvr_wait_ufo(q, wait_target, 5000u);
+				uint64_t twd = pvr_now_us() - tw0;
+				gStatWaitUs += twd;
+				gStatWaitBp++;
+				if (twd > gStatMaxWaitUs) gStatMaxWaitUs = twd;
+				__asm__ volatile("dmb ld" ::: "memory");
+				qcur = *qu;
+			}
+			q->done_seq = qcur;
+			emitCrossQueueFences(q, NULL);
+		} else {
+			(void)waitAllQueuesIdle(5000u, false);
+		}
 		uint32_t seq = ++q->seqno;
 		uint32_t jref = gNextJobRef++;
 		struct rogue_fwif_ufo ufo = { q->timeline_ufo.fw_addr, seq };
@@ -2668,22 +2847,38 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 
 		OSIncrementAtomic((SInt32 *)&gPvrSubmits);
 		uint32_t kslot = 0;
-		uint64_t tw0 = pvr_now_us();
-		bool ok_wait = mtk_pvr_kccb_send_async(kcmd, &kslot) && pvr_wait_ufo(q, seq, 5000u);
-		uint64_t twd = pvr_now_us() - tw0;
-		gStatSingle++;
-		gStatWaitUs += twd;
-		if (twd > gStatMaxWaitUs) gStatMaxWaitUs = twd;
-		if (twd > 8000u && gStatSubCnt >= 200u) {
-			static uint32_t gSlowS;
-			if (gSlowS++ < 16u) {
-				uint32_t hw_w = 0, hw_h = 0;
-				if (j->hwrt.set_handle > 0 && j->hwrt.set_handle <= PVR_MAX_HWRTS) {
-					hw_w = fHwrts[j->hwrt.set_handle - 1u].width;
-					hw_h = fHwrts[j->hwrt.set_handle - 1u].height;
+		bool ok_wait;
+		if (async_single) {
+			ok_wait = mtk_pvr_kccb_send_async(kcmd, &kslot);
+			gStatAsyncSingle++;
+			if (ok_wait && gPvrFenceLock != NULL) {
+				IOLockLock(gPvrFenceLock);
+				uint64_t kick_gen = ++gPvrFenceGen;
+				struct pvr_fence_ent *fe = &gPvrFences[gPvrFenceIdx++ & PVR_FENCE_RING_MASK];
+				fe->gen = kick_gen;
+				fe->ufo = (volatile uint32_t *)q->timeline_ufo.va;
+				fe->seq = seq;
+				fe->owner = q;
+				IOLockUnlock(gPvrFenceLock);
+			}
+		} else {
+			uint64_t tw0 = pvr_now_us();
+			ok_wait = mtk_pvr_kccb_send_async(kcmd, &kslot) && pvr_wait_ufo(q, seq, 5000u);
+			uint64_t twd = pvr_now_us() - tw0;
+			gStatSingle++;
+			gStatWaitUs += twd;
+			if (twd > gStatMaxWaitUs) gStatMaxWaitUs = twd;
+			if (twd > 8000u && gStatSubCnt >= 200u) {
+				static uint32_t gSlowS;
+				if (gSlowS++ < 16u) {
+					uint32_t hw_w = 0, hw_h = 0;
+					if (j->hwrt.set_handle > 0 && j->hwrt.set_handle <= PVR_MAX_HWRTS) {
+						hw_w = fHwrts[j->hwrt.set_handle - 1u].width;
+						hw_h = fHwrts[j->hwrt.set_handle - 1u].height;
+					}
+					hakios_keep("HakiosPVR: SLOW p=0 t=%u %ux%u jf=%#x sl=%u twd=%llu",
+					    j->type, hw_w, hw_h, j->flags, j->cmd_stream_len, (unsigned long long)twd);
 				}
-				hakios_keep("HakiosPVR: SLOW p=0 t=%u %ux%u jf=%#x sl=%u twd=%llu",
-				    j->type, hw_w, hw_h, j->flags, j->cmd_stream_len, (unsigned long long)twd);
 			}
 		}
 		if (!ok_wait) {
@@ -2737,13 +2932,17 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 	gStatSubUs += sub_dt;
 	if (sub_dt > gIoMaxSubUs) gIoMaxSubUs = sub_dt;
 	if (gPvrStats && (gStatSubCnt % 1000u) == 0u) {
-		hakios_keep("HakiosPVR: STAT sub=%llu t=%llu p=%llu s=%llu avg_sub=%llu avg_wait=%llu max_wait=%llu mmu=%llu(%llu) map=%llu(%llu)",
+		uint64_t denom = gStatTripled + gStatPaired + gStatSingle + gStatAsyncSingle;
+		hakios_keep("HakiosPVR: STAT sub=%llu t=%llu p=%llu a=%llu s=%llu hwf=%llu bp=%llu avg_sub=%llu avg_wait=%llu max_wait=%llu mmu=%llu(%llu) map=%llu(%llu)",
 		    (unsigned long long)gStatSubCnt,
 		    (unsigned long long)gStatTripled,
 		    (unsigned long long)gStatPaired,
+		    (unsigned long long)gStatAsyncSingle,
 		    (unsigned long long)gStatSingle,
+		    (unsigned long long)gStatHwFence,
+		    (unsigned long long)gStatWaitBp,
 		    (unsigned long long)(gStatSubUs / 1000u),
-		    (unsigned long long)(gStatWaitUs / ((gStatTripled + gStatPaired + gStatSingle) ? (gStatTripled + gStatPaired + gStatSingle) : 1u)),
+		    (unsigned long long)(gStatWaitUs / (denom ? denom : 1u)),
 		    (unsigned long long)gStatMaxWaitUs,
 		    (unsigned long long)gStatMmuCnt,
 		    (unsigned long long)(gStatMmuCnt ? (gStatMmuUs / gStatMmuCnt) : 0u),
@@ -2759,7 +2958,8 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 		    (unsigned long long)gIoCnt[5], (unsigned long long)gIoUs[5],
 		    (unsigned long long)gIoCnt[6], (unsigned long long)gIoUs[6],
 		    (unsigned long long)gIoMaxSubUs, (unsigned long long)gIoLockWaitUs);
-		gStatTripled = gStatPaired = gStatSingle = gStatSubUs = gStatWaitUs = gStatMaxWaitUs = 0;
+		gStatTripled = gStatPaired = gStatSingle = gStatAsyncSingle = gStatHwFence = gStatWaitBp = 0;
+		gStatSubUs = gStatWaitUs = gStatMaxWaitUs = 0;
 		gStatMmuCnt = gStatMmuUs = gStatMapCnt = gStatMapUs = 0;
 		gIoLockWaitUs = gIoMaxSubUs = 0;
 		gBoHit = gBoMiss = gBoZeroUs = 0;
@@ -2859,6 +3059,11 @@ HakiosPVRUserClient::clientClose(void)
 		mtk_pvr_fw_free_obj(&e->rt_fw[0]);
 		mtk_pvr_fw_free_obj(&e->common_fw);
 	}
+	while (fFlPoolCnt > 0) {
+		struct pvr_fl_pool_ent *e = &fFlPool[--fFlPoolCnt];
+		mtk_pvr_fw_free_obj(&e->fw_obj);
+		OSSafeReleaseNULL(e->pm_backing);
+	}
 	IOLockUnlock(gPvrLock);
 	terminate();
 	return kIOReturnSuccess;
@@ -2932,10 +3137,52 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	bzero(&r, sizeof(r));
 	memcpy(&r, args->structureInput, size);
 
-	uint64_t io_tl0 = pvr_now_us();
+	/* Lock-free fast paths: fence queries and per-generation waits use gPvrFenceLock only,
+	 * never blocking other threads doing SubmitJobs / CreateBO / VmMap under gPvrLock. */
+	if (selector == kHakiosWaitIdle && size >= sizeof(struct hakios_wait_req) &&
+	    (r.wait.flags == 2u || r.wait.target_gen != 0)) {
+		uint64_t done = 0, cur = 0;
+		pvr_query_done_gen(&done, &cur);
+		r.wait.done_gen = done;
+		r.wait.cur_gen = cur;
+		if (r.wait.flags != 2u && done < r.wait.target_gen) {
+			if ((r.wait.flags & 1u) != 0) {
+				ret = kIOReturnBusy;
+			} else {
+				hakios_pvr_wait_fence(r.wait.target_gen, 5000u);
+				pvr_query_done_gen(&done, &cur);
+				r.wait.done_gen = done;
+				r.wait.cur_gen = cur;
+				if (done < r.wait.target_gen) {
+					ret = kIOReturnTimeout;
+				}
+			}
+		}
+		if (args->structureOutput != NULL && args->structureOutputSize >= size) {
+			memcpy(args->structureOutput, &r, size);
+			args->structureOutputSize = (uint32_t)size;
+		}
+		return ret;
+	}
+	bool unmap_waited = false;
+	if (selector == kPvrVmUnmap && size >= sizeof(struct hakios_vm_unmap_ex) &&
+	    (r.vm_unmap_ex.flags & 1u)) {
+		uint64_t done_gen = 0, cur_gen = 0;
+		pvr_query_done_gen(&done_gen, &cur_gen);
+		if (r.vm_unmap_ex.retire_gen <= done_gen) {
+			r.vm_unmap_ex.flags |= 2u;
+		} else {
+			hakios_pvr_wait_fence(r.vm_unmap_ex.retire_gen, 5000u);
+		}
+		unmap_waited = true;
+	}
+
+	uint64_t io_tl0 = gPvrStats ? pvr_now_us() : 0;
 	IOLockLock(gPvrLock);
-	uint64_t io_t0 = pvr_now_us();
-	gIoLockWaitUs += (io_t0 - io_tl0);
+	uint64_t io_t0 = gPvrStats ? pvr_now_us() : 0;
+	if (gPvrStats) {
+		gIoLockWaitUs += (io_t0 - io_tl0);
+	}
 	if (gPvrStats && fRequests++ < 24u) {
 		IOLog("HakiosPVR: req %#x (%zu bytes)\n", selector, size);
 	}
@@ -2996,15 +3243,7 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		ret = handleVmMap(&r.vm_map);
 		break;
 	case kPvrVmUnmap:
-		if (size >= sizeof(struct hakios_vm_unmap_ex) && (r.vm_unmap_ex.flags & 1u)) {
-			uint64_t done_gen = 0, cur_gen = 0;
-			pvr_query_done_gen(&done_gen, &cur_gen);
-			if (r.vm_unmap_ex.retire_gen <= done_gen) {
-				r.vm_unmap_ex.flags |= 2u;
-			} else {
-				hakios_pvr_wait_fence(r.vm_unmap_ex.retire_gen, 5000u);
-			}
-		} else {
+		if (!unmap_waited) {
 			(void)waitVmQueuesIdle(r.vm_unmap.vm_context_handle, 5000u);
 		}
 		ret = handleVmUnmap(&r.vm_unmap);
@@ -3044,6 +3283,9 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		break;
 	case kPvrSubmitJobs:
 		ret = handleSubmitJobs(&r.submit);
+		if (ret == kIOReturnSuccess && (++fClientSubmits % 2000u) == 0u) {
+			logPoolState("sub2k");
+		}
 		break;
 	case kDrmGemClose: {
 		if (size >= sizeof(struct hakios_gem_close_ex)) {
@@ -3130,7 +3372,7 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		ret = kIOReturnUnsupported;
 		break;
 	}
-	{
+	if (gPvrStats) {
 		uint64_t io_dt = pvr_now_us() - io_t0;
 		int slot = -1;
 		if (selector == kPvrCreateBO) slot = 0;
@@ -3152,14 +3394,7 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		if (gErrLog++ < 16u) {
 			hakios_keep("HakiosPVR: sel=%#x err=%#x", selector, ret);
 			if (selector == kPvrCreateHwrtDataset) {
-				uint32_t nh = 0, nf = 0, nc = 0, nv = 0, nb = 0;
-				for (uint32_t i = 0; fHwrts && i < PVR_MAX_HWRTS; i++) nh += fHwrts[i].used != 0;
-				for (uint32_t i = 0; fFreeLists && i < PVR_MAX_FREELISTS; i++) nf += fFreeLists[i].used != 0;
-				for (uint32_t i = 0; fCtxs && i < PVR_MAX_CONTEXTS; i++) nc += fCtxs[i].used != 0;
-				for (uint32_t i = 0; fVmSlots && i < PVR_MAX_VM_CTXS; i++) nv += fVmSlots[i].vm != NULL;
-				for (uint32_t i = 0; fBuffers && i < PVR_MAX_BUFFERS; i++) nb += fBuffers[i].memory != NULL;
-				hakios_keep("HakiosPVR: pools hwrt=%u fl=%u ctx=%u vm=%u bo=%u hwrtPool=%u fwPages=%u",
-				    nh, nf, nc, nv, nb, fHwrtPoolCnt, mtk_pvr_fw_used_pages());
+				logPoolState("pools");
 			}
 		}
 	}
