@@ -1,8 +1,31 @@
 # HakiOS на Redmi 9A (dandelion) — текущее состояние и передача
 
-**Дата среза:** 2026-12-28, 13:35 (payload собран 13:24, последний лог снят 13:32)
+**Дата среза:** 2026-12-28, 15:15 (payload md5 `ffb080332ad658e4db69f0a22b438944`, последний профильный лог снят 14:53)
 **Цель:** iOS 16.5 / XNU 8796 на Redmi 9A (`dandelion`, MT6762G, PowerVR GE8320 + Mesa 26.3.2 PowerVR Vulkan + Zink) — стабильная работа SpringBoard на 60 FPS, без зависаний и OOM.
-**Статус одной строкой:** загрузка до SpringBoard с GPU/Zink и разблокированными 8 ядрами (кластер 0 = 1900 МГц, кластер 1 = 1500 МГц) работает, но через ~1–2 минуты после старта UI firmware-heap исчерпывается (`CreateHwrtDataset` → `kIOReturnNoMemory`, `sel=0x4b`), Zink теряет рендер, затем JETSAM убивает процессы. FPS ещё не измерен (5-секундный отчёт `fb_stats` не успевает напечатать `frames in ... ms` до сбоя).
+**Статус одной строкой:** активный блокер (утечка HWRT/FreeList/BO и исчерпание FW heap) **полностью устранён** (0 ошибок `sel=0x4b`, 0 `vkEndCommandBuffer failed`, 0 JETSAM за 9000+ сабмитов); ядро облегчено на 1.06 МБ (без UBSAN/DTrace/IOTracking/PGZALLOC), бут ускорен с 36.1 до 32.5 с, обычные кадры UI уже рисуются за **3.9–8.2 мс**, добавлены GPU-сайд `PVR_CCB_CMD_FENCE_PR` и асинхронные `TRANSFER_FRAG`/`COMPUTE` сабмиты + пул FreeList.
+
+---
+
+## 0. Итоги сессии 2026-12-28 (13:45–15:15)
+
+1. **Устранён блокер FW-heap exhaustion (`sel=0x4b`, `hwrt=456`, JETSAM):**
+   - `mesa-pvr/files/src/hakios-drm/hakios_drm_pvr.c`: заменены прямоадресуемые `g_so_id[4096]` и фиксированный `g_tls[32]` на динамически растущую таблицу слотов без коллизий (`g_so_tab` + freelist) и per-handle `struct hakios_tl` (`HAKIOS_TL_RING=512`); исправлены `errno = ETIME` в `so_wait_common()`, обработка `DRM_SYNCOBJ_CREATE_SIGNALED` / `drmSyncobjReset` / `WAIT_AVAILABLE`, и добавлен `pthread_cond_t g_so_cond` для `WAIT_FOR_SUBMIT`.
+   - Проверено на железе (`logs/2026-12-28_1406_syncobj-fix.txt`, `logs/2026-12-28_1453_lean-kernel-prof.txt`): 0 `sel=0x4b`, 0 `vkEndCommandBuffer failed`, 0 JETSAM на 9000+ сабмитов (SpringBoard, Preferences, Photos, Files, Notes, Maps).
+2. **Оптимизации пулов, блокировок и дисплея:**
+   - `pvr_rt_dataset.c` (в `mesa-26.3.2-hakios-pvr.patch`): `PVR_RT_POOL_MAX` `48 → 160`, приоритет вытеснения уже завершённых (`retire_gen <= done_gen`), обёртка `hakios_drm_set_unmap_gen(victim_gen)` при вытеснении (убраны лишние `waitVmQueuesIdle`).
+   - `HakiosPVR.cpp`: `PVR_HWRT_POOL_MAX` `16 → 32`, трекинг `last_use_gen` на FreeList, lock-free `kHakiosWaitIdle` и ожидание `retire_gen` в `kPvrVmUnmap` без `gPvrLock` (`lk < 1 мкс`), добавлен `fFlPool[32]` для локальных FreeList.
+   - `HakiosPVR.cpp` (устранение спайков `pvr-qslow` 50–104 мс): `hw->last_fq[di]` переведён с CPU `pvr_wait_ufo` на GPU-сайд `PVR_CCB_CMD_FENCE_PR` в `gq`; `TRANSFER_FRAG` и `COMPUTE` переведены в асинхронный режим с `PVR_CCB_CMD_FENCE_PR` и трекингом через `gPvrFences`; `PVR_CCCB_SIZE` `32 → 64 КБ`, `PVR_FENCE_RING_SIZE` `32 → 128` (с дедупликацией по UFO в `hakios_pvr_wait_fence`), порог backpressure `8 → 32`.
+   - `MiniIOMobileFramebuffer.cpp`: перевод `fb_stats` (`frames in ... ms`, `from one frame to the next`) на `hakios_keep`, убран синхронный `MiniIOSurfaceClearKept()` (4.9 МБ `bzero`) из `presenter()`.
+3. **Lean XNU kernel (`DEVELOPMENT_ARM64_MT6765`):**
+   - `MASTER.arm64.mt6765`, `kernel/build.sh`, `user_exception_trace.c`: отключены `UBSAN_MINIMAL_RUNTIME`, `pgzalloc`, `config_dtrace`, `config_xnupost`, `iotracking`, `iokitstats`, `proc_ref_debug`, `config_iotrace`, `config_io_accounting`, `importance_trace`; добавлен `config_skip_precise_user_kernel_time`. Ядро похудело на ~1.06 МБ, бут `36.06 с → 32.47 с`, чистый скролл SpringBoard `34 мс (p95 49) → 25 мс (p95 26)`.
+4. **Что осталось на следующую сессию:**
+   - Снять лог после нового `HakiosPVR.cpp` (async `TRANSFER_FRAG`/`COMPUTE` + `FENCE_PR` для HWRT) и проверить просадку `pvr-qslow` / `max_wait`.
+   - С `glslow=4000` поймать и разобрать GL-вызовы вне `draw`/`flush`, дававшие 16+ мс на тяжёлых кадрах (например `frame 1920`).
+   - При необходимости ускорить `pvr_bo_alloc` для `GPU_UNCACHED` (в `975e688d` пулинг без обнуления давал `CTX_RESET`; если возвращать — только с гарантированным обнулением).
+
+---
+
+### (Архив предыдущего среза 13:35 ниже)
 
 ---
 
