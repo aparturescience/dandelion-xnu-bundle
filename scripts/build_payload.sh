@@ -64,8 +64,13 @@ END_HEX=$(llvm-nm -n out/shim-clang.elf | awk '$3 == "_end" { print $1; exit }')
 truncate -s $((16#$END_HEX)) out/shim-clang.Image
 cp out/shim-clang.Image "$OUT/shim.Image"
 
-echo "=== [2/4] Copying dandelion-xnu.dtb ==="
+echo "=== [2/4] Copying dandelion-xnu.dtb (cluster 1 marked small-core) ==="
 cp "$DTB_DIR/dandelion-xnu.dtb" "$OUT/dandelion-xnu.dtb"
+if command -v fdtput >/dev/null 2>&1; then
+    for c in 100 101 102 103; do
+        fdtput -t u "$OUT/dandelion-xnu.dtb" "/cpus/cpu@$c" small-core 1
+    done
+fi
 
 echo "=== [3/4] Preparing dandelion-hakios.adt (2 GiB DRAM + iPhone10,3/D22AP identity + Home bar) ==="
 python3 - "$TOOLS" "$DTB_DIR/dandelion-kernel.adt" "${IDENTITY_H:-}" "$OUT/dandelion-hakios.adt" <<'EOF'

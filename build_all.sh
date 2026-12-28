@@ -57,8 +57,16 @@ truncate -s $((16#$END_HEX)) out/shim-clang.Image
 cp out/shim-clang.Image "$OUT/shim.Image"
 ls -lh "$OUT/shim.Image"
 
-echo "=== [2/4] Copying dandelion-xnu.dtb ==="
+echo "=== [2/4] Copying dandelion-xnu.dtb (cluster 1 marked small-core) ==="
 cp "$XNU_DTB_SRC" "$OUT/dandelion-xnu.dtb"
+# Cluster 1 (cpu4-7) runs at 1500 MHz vs cluster 0's 2000 MHz: mark it as a slower core
+# so XNU's scheduler pairs each slow core with a fast one (prefers cluster 0, uses
+# cluster 1 only when the fast cores are busy).
+if command -v fdtput >/dev/null 2>&1; then
+    for c in 100 101 102 103; do
+        fdtput -t u "$OUT/dandelion-xnu.dtb" "/cpus/cpu@$c" small-core 1
+    done
+fi
 ls -lh "$OUT/dandelion-xnu.dtb"
 
 echo "=== [3/4] Preparing dandelion-hakios.adt (2 GiB DRAM + iPhone10,3/D22AP identity + Home bar) ==="
