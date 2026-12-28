@@ -49,6 +49,7 @@ bool mtk_pvr_fw_alloc_obj(struct pvr_fw_obj *obj, uint32_t byte_size);
 void mtk_pvr_fw_free_obj(struct pvr_fw_obj *obj);
 void mtk_pvr_fw_flush(vm_offset_t va, size_t len);
 uint32_t mtk_pvr_fw_lookup_pte(uint32_t fw_addr);
+uint32_t mtk_pvr_fw_used_pages(void);
 uint64_t mtk_pvr_va_par(vm_offset_t va);
 
 bool mtk_pvr_kccb_send_async(const void *cmd88, uint32_t *slot_out);

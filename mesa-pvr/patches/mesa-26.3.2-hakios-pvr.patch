@@ -1942,7 +1942,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
     }
 diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exclude=build-vk' '--exclude=build-zink' a/src/imagination/vulkan/pvr_rt_dataset.c b/src/imagination/vulkan/pvr_rt_dataset.c
 --- a/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-09 18:19:27.000000000 +0400
-+++ b/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-28 12:59:22.110096108 +0400
++++ b/src/imagination/vulkan/pvr_rt_dataset.c	2026-12-28 13:24:10.770351322 +0400
 @@ -6,6 +6,8 @@
  
  #include "pvr_rt_dataset.h"
@@ -1987,7 +1987,7 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
  {
     struct pvr_device *device = rt_dataset->device;
  
-@@ -74,3 +102,151 @@
+@@ -74,3 +102,148 @@
  
     vk_free(&device->vk.alloc, rt_dataset);
  }
@@ -2024,12 +2024,9 @@ diff -ruN '--exclude=hakios-drm' '--exclude=__pycache__' '--exclude=.git' '--exc
 +            g_rt_pool[i].ds = NULL;
 +            g_rt_pool[i].lru = 0;
 +            g_rt_pool[i].retire_gen = 0;
-+            /* keep scanning for usage statistics only when tracing */
-+            if (busy_match_out && *busy_match_out)
-+               break;
-+         } else {
-+            busy_match++;
++            break;
 +         }
++         busy_match++;
 +      }
 +   }
 +   if (busy_match_out)

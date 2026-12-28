@@ -3151,6 +3151,16 @@ HakiosPVRUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		static uint32_t gErrLog;
 		if (gErrLog++ < 16u) {
 			hakios_keep("HakiosPVR: sel=%#x err=%#x", selector, ret);
+			if (selector == kPvrCreateHwrtDataset) {
+				uint32_t nh = 0, nf = 0, nc = 0, nv = 0, nb = 0;
+				for (uint32_t i = 0; fHwrts && i < PVR_MAX_HWRTS; i++) nh += fHwrts[i].used != 0;
+				for (uint32_t i = 0; fFreeLists && i < PVR_MAX_FREELISTS; i++) nf += fFreeLists[i].used != 0;
+				for (uint32_t i = 0; fCtxs && i < PVR_MAX_CONTEXTS; i++) nc += fCtxs[i].used != 0;
+				for (uint32_t i = 0; fVmSlots && i < PVR_MAX_VM_CTXS; i++) nv += fVmSlots[i].vm != NULL;
+				for (uint32_t i = 0; fBuffers && i < PVR_MAX_BUFFERS; i++) nb += fBuffers[i].memory != NULL;
+				hakios_keep("HakiosPVR: pools hwrt=%u fl=%u ctx=%u vm=%u bo=%u hwrtPool=%u fwPages=%u",
+				    nh, nf, nc, nv, nb, fHwrtPoolCnt, mtk_pvr_fw_used_pages());
+			}
 		}
 	}
 

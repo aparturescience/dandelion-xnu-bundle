@@ -668,6 +668,16 @@ mtk_pvr_fw_flush(vm_offset_t va, size_t len)
 }
 
 uint32_t
+mtk_pvr_fw_used_pages(void)
+{
+	uint32_t used = 0;
+	for (uint32_t i = 0; i < sizeof(g_fw_heap_bmp); i++) {
+		used += (uint32_t)__builtin_popcount((unsigned)g_fw_heap_bmp[i]);
+	}
+	return used;
+}
+
+uint32_t
 mtk_pvr_fw_lookup_pte(uint32_t fw_addr)
 {
 	if (g_mips_pt == NULL || (fw_addr & 0xFF000000u) != PVR_MIPS_FW_HEAP_BASE) {
