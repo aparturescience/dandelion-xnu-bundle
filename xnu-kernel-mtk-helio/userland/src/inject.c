@@ -2188,6 +2188,35 @@ orientation_start(void)
  * not in the console's). The frames are addresses in the program less its slide, to be looked up in its disassembly.
  */
 static void
+bluetoothd_crash_sig(int sig, siginfo_t *info, void *uctx)
+{
+	ucontext_t *uc = (ucontext_t *)uctx;
+	uintptr_t pc = uc ? (uintptr_t)uc->uc_mcontext->__ss.__pc : 0;
+	uintptr_t lr = uc ? (uintptr_t)uc->uc_mcontext->__ss.__lr : 0;
+	uintptr_t far = info ? (uintptr_t)info->si_addr : 0;
+	Dl_info dpc = {0}, dlr = {0};
+	void *frames[12];
+	int count = backtrace(frames, 12);
+
+	dladdr((void *)pc, &dpc);
+	dladdr((void *)lr, &dlr);
+	say("hakios: bluetoothd[%d] SIG %d far=%#lx pc=%s+%#lx lr=%s+%#lx\n",
+	    getpid(), sig, (unsigned long)far,
+	    dpc.dli_fname ? dpc.dli_fname : "?", (unsigned long)(dpc.dli_fbase ? pc - (uintptr_t)dpc.dli_fbase : pc),
+	    dlr.dli_fname ? dlr.dli_fname : "?", (unsigned long)(dlr.dli_fbase ? lr - (uintptr_t)dlr.dli_fbase : lr));
+	for (int i = 0; i < count; i++) {
+		Dl_info di = {0};
+		if (dladdr(frames[i], &di) && di.dli_fname != NULL) {
+			const char *b = strrchr(di.dli_fname, '/');
+			say("  #%d %s+%#lx\n", i, b ? b + 1 : di.dli_fname, (unsigned long)((uintptr_t)frames[i] - (uintptr_t)di.dli_fbase));
+		} else {
+			say("  #%d %p\n", i, frames[i]);
+		}
+	}
+	_exit(128 + sig);
+}
+
+static void
 bluetoothd_exits(void)
 {
 	void *frames[24];
@@ -2845,6 +2874,17 @@ bt_hooks(uintptr_t base)
 	 * knows no bundle of it), and gets nothing (runs 676-707: "advertisements delivered 0"). Every scan entry is made for a foreground session.
 	 */
 	bt_hook_install(23, 0x10058e798UL, bt_disp23, (void *)bt_hook_stub23);
+	{
+		/* Force Broadcom chip path (0xa) when MGIsDeviceOneOfType does not match dandelion's ADT: patch cbz w0 at 0x10029aadc -> nop */
+		uint32_t *p = (uint32_t *)(bt_base + 0x29aadcUL);
+		vm_address_t page = (vm_address_t)p & ~(vm_address_t)(vm_page_size - 1);
+		if (*p == 0x340001e0 &&
+		    vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) == KERN_SUCCESS) {
+			*p = 0xd503201f;
+			sys_icache_invalidate(p, 4);
+			vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+		}
+	}
 	if (!bt_diag) {
 		return;
 	}
@@ -2899,8 +2939,11 @@ os_log_watched(const char *how, const char *format, uint8_t *buf, uint32_t size)
 	const uint8_t *at = buf + 2, *end = buf + size;
 	unsigned arg = 0, count = buf[1];
 	bool restart = strstr(format, "Bluetooth error") != NULL;
+	bool btaudio = strstr(format, "A2DP") != NULL || strstr(format, "a2dp") != NULL ||
+	    strstr(format, "Audio") != NULL || strstr(format, "audio") != NULL ||
+	    strstr(format, "XpcAudio") != NULL || strstr(format, "HAL") != NULL;
 	bool plain = strcmp(format, "%{public}s") == 0 || strcmp(format, "%s") == 0;
-	bool wanted = restart || plain || strstr(format, "ower") != NULL || strstr(format, "tate") != NULL ||
+	bool wanted = restart || btaudio || plain || strstr(format, "ower") != NULL || strstr(format, "tate") != NULL ||
 	    strstr(format, "ession") != NULL || strstr(format, "VSC") != NULL || strstr(format, "stall") != NULL ||
 	    strstr(format, "ompleted") != NULL || strstr(format, "nable") != NULL || strstr(format, "eady") != NULL ||
 	    strstr(format, "ransport") != NULL || strstr(format, "tack") != NULL || strstr(format, "hipset") != NULL ||
@@ -2913,7 +2956,7 @@ os_log_watched(const char *how, const char *format, uint8_t *buf, uint32_t size)
 	if (strstr(format, "Sending 'power state changed' event") != NULL) {
 		bluetoothd_on = true;           /* powered on: from here only what concerns a scan (and a restart), the rest is a few thousand XPC lines */
 	}
-	if (bluetoothd_on && bluetoothd_may_say <= 100 && !restart && strstr(format, "can") == NULL && strstr(format, "iscover") == NULL && strstr(format, "dvertisement") == NULL && strstr(format, "rop") == NULL && !plain &&
+	if (bluetoothd_on && bluetoothd_may_say <= 100 && !restart && !btaudio && strstr(format, "can") == NULL && strstr(format, "iscover") == NULL && strstr(format, "dvertisement") == NULL && strstr(format, "rop") == NULL && !plain &&
 	    strstr(format, "Found device") == NULL && strstr(format, "ADVBUFF") == NULL) {
 		return;
 	}
@@ -2925,7 +2968,7 @@ os_log_watched(const char *how, const char *format, uint8_t *buf, uint32_t size)
 	    strstr(format, "Unable to locate device") != NULL || strstr(format, "ADVBUFF") != NULL || strstr(format, "TryReadMatch") != NULL)) {
 		return;                 /* what scans repeat all the time, when the rest of the log is wanted */
 	}
-	if (!wanted || bluetoothd_said > bluetoothd_may_say || (!bluetoothd_after_start && !restart && strstr(format, "Bluetooth error") == NULL && !plain)) {
+	if (!btaudio && (!wanted || bluetoothd_said > bluetoothd_may_say || (!bluetoothd_after_start && !restart && strstr(format, "Bluetooth error") == NULL && !plain))) {
 		return;                 /* before the stack started it is the same every time and fills the host buffer, which keeps the first 64 KB and drops the rest */
 	}
 	/* the arguments, in the order of the format's conversions: s a string, d/u/x... a number, @ and p skipped */
@@ -2985,6 +3028,9 @@ os_log_watched(const char *how, const char *format, uint8_t *buf, uint32_t size)
 	    strstr(format, "scan started") != NULL || strstr(format, "scan stopped") != NULL || strstr(format, "scan completed") != NULL || strstr(format, "discovery") != NULL ||
 	    strstr(format, "classic scan") != NULL || strstr(text, "scan stopped") != NULL || strstr(text, "scan started") != NULL || strstr(text, "discovery ") != NULL)) {
 		return;                 /* what a classic scan repeats every five seconds */
+	}
+	if (btaudio) {
+		say("bt[%d] %s%s\n", getpid(), format, text);
 	}
 	bluetoothd_said++;
 	snprintf(line, sizeof(line), "bt[%d] %s%s", getpid(), format, text);
@@ -3331,6 +3377,15 @@ hakios_init(void)
 
 		in_bluetoothd = true;
 		atexit(bluetoothd_exits);
+		{
+			struct sigaction sa = {0};
+			sa.sa_sigaction = bluetoothd_crash_sig;
+			sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+			sigaction(SIGSEGV, &sa, NULL);
+			sigaction(SIGBUS, &sa, NULL);
+			sigaction(SIGILL, &sa, NULL);
+			sigaction(SIGABRT, &sa, NULL);
+		}
 		for (uint32_t image = 0; image < _dyld_image_count(); image++) {
 			const char *path = _dyld_get_image_name(image);
 
