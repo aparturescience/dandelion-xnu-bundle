@@ -252,7 +252,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  #include <san/kasan.h>
  #include <sys/cdefs.h>
  
-@@ -2576,9 +2578,23 @@ static bool need_ram_ranges_init = true;
+@@ -2576,9 +2578,25 @@ static bool need_ram_ranges_init = true;
   * @param ppn page number to check
   */
  bool
@@ -267,6 +267,8 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 +	       (pa >= 0x7C000000ULL && pa < 0x80000000ULL) ||
 +	       (pa >= 0x8D000000ULL && pa < 0x96800000ULL) ||
 +	       (pa >= 0x9F800000ULL && pa < 0xA0000000ULL) ||
++	       (pa >= 0xA8000000ULL && pa < 0xA8400000ULL) ||
++	       (pa >= 0xAC000000ULL && pa < 0xB2000000ULL) ||
 +	       (pa >= 0xB0000000ULL && pa < 0xB0400000ULL) ||
 +	       (pa >= 0xBE000000ULL && pa < 0xBE400000ULL) ||
 +	       (pa >= 0xBF000000ULL && pa < 0xBF400000ULL) ||
@@ -278,7 +280,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  }
  
  /**
-@@ -4676,8 +4692,8 @@ pmap_page_protect_options_with_flush_range(
+@@ -4676,8 +4694,8 @@ pmap_page_protect_options_with_flush_range(
  			}
  #endif
  			if (remove && (options & PMAP_OPTIONS_COMPRESSOR)) {
@@ -289,7 +291,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  			}
  			goto protect_skip_pve_pass1;
  		}
-@@ -6877,7 +6893,8 @@ void
+@@ -6877,7 +6895,8 @@ void
  pmap_sync_page_attributes_phys(
  	ppnum_t pp)
  {
@@ -299,7 +301,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  }
  
  #if CONFIG_COREDUMP
-@@ -11623,7 +11640,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -11623,7 +11642,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_lockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -309,7 +311,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  #endif
  }
  
-@@ -11633,7 +11651,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -11633,7 +11653,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_unlockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -361,7 +363,7 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  SECURITY_READ_ONLY_LATE(static ptov_table_entry)        ptov_table[PTOV_TABLE_SIZE];
  SECURITY_READ_ONLY_LATE(static boolean_t)               kva_active = FALSE;
  
-@@ -1599,8 +1603,56 @@ arm_vm_physmap_init(boot_args *args)
+@@ -1599,8 +1603,60 @@ arm_vm_physmap_init(boot_args *args)
  	arm_vm_page_granular_RWNX(end_kern, phystokv(args->topOfKernelData) - end_kern,
  	    ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); /* Device Tree (if not locked down), RAM Disk (if present), bootArgs */
  
@@ -372,6 +374,8 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 +	 *   0x70000000..0x72A00000 (42 MiB)  TEEI TrustZone
 +	 *   0x7EC00000..0x80000000 (20 MiB)  Framebuffer + SSPM + log_store
 +	 *   0x8D000000..0x96800000 (152 MiB) MD1 modem (EMI MPU)
++	 *   0xA8000000..0xA8400000 (4 MiB)   CONNSYS EMI (MCU RAM code, ROM patch, BT, Wi-Fi)
++	 *   0xAC000000..0xB2000000 (6 MiB)   Wi-Fi DMA / BTIF TX FIFO (5.125 MiB used, 6 MiB block)
 +	 */
 +	{
 +		static const struct {
@@ -383,6 +387,8 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 +			{ 0x7C000000ULL, 0x80000000ULL },
 +			{ 0x8D000000ULL, 0x96800000ULL },
 +			{ 0x9F800000ULL, 0xA0000000ULL },
++			{ 0xA8000000ULL, 0xA8400000ULL },
++			{ 0xAC000000ULL, 0xB2000000ULL },
 +			{ 0xB0000000ULL, 0xB0400000ULL },
 +			{ 0xBE000000ULL, 0xBE400000ULL },
 +			{ 0xBF000000ULL, 0xBF400000ULL },
@@ -418,7 +424,7 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  
  	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
  
-@@ -1811,6 +1863,11 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+@@ -1811,6 +1867,11 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
  
  #define ARM64_PHYSMAP_SLIDE_RANGE (1ULL << 30) // 1 GB
  #define ARM64_PHYSMAP_SLIDE_MASK  (ARM64_PHYSMAP_SLIDE_RANGE - 1)
@@ -430,7 +436,7 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  
  void
  arm_vm_init(uint64_t memory_size, boot_args * args)
-@@ -2145,7 +2202,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2145,7 +2206,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  
  	ml_enable_monitor();
  
@@ -448,7 +454,7 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  
  	flush_mmu_tlb();
  	kva_active = TRUE;
-@@ -2200,8 +2267,37 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2200,8 +2271,39 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  		flush_mmu_tlb();
  	}
  
@@ -463,6 +469,8 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 +			{ 0x7C000000ULL, 0x80000000ULL },
 +			{ 0x8D000000ULL, 0x96800000ULL },
 +			{ 0x9F800000ULL, 0xA0000000ULL },
++			{ 0xA8000000ULL, 0xA8400000ULL },
++			{ 0xAC000000ULL, 0xB2000000ULL },
 +			{ 0xB0000000ULL, 0xB0400000ULL },
 +			{ 0xBE000000ULL, 0xBE400000ULL },
 +			{ 0xBF000000ULL, 0xBF400000ULL },
@@ -486,7 +494,7 @@ diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
  	vm_kernel_slid_base = segLOWESTTEXT;
  	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
  	vm_kernel_stext = segTEXTB;
-@@ -2245,7 +2341,6 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2245,7 +2347,6 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  #endif
  #endif
  	pmap_bootstrap(dynamic_memory_begin);

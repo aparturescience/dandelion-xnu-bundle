@@ -3,6 +3,7 @@
 
 # Local build output.
 /out/
+/shim/out/
 /xnu-kernel-mtk-helio/build/
 __pycache__/
 *.pyc

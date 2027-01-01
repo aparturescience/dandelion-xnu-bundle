@@ -145,10 +145,10 @@ static void
 connsys_power_report(void)
 {
 	static const struct { const char *name; uint32_t enable, analog; } ldo[] = {
-		{ "VCN18", 0x1c58, 0x1e8c },
-		{ "VCN28", 0x1d88, 0x1e14 },
-		{ "VCN33 (BT)", 0x1d1c, 0x1e28 },
-		{ "VCN33 (Wi-Fi)", 0x1d2a, 0x1e28 },
+		{ "VCN18", 0x1a58, 0x1c44 },
+		{ "VCN28", 0x1b88, 0x1c0c },
+		{ "VCN33 (BT)", 0x1b1c, 0x1c1c },
+		{ "VCN33 (Wi-Fi)", 0x1b2a, 0x1c1c },
 	};
 
 	connsys_pwrap = ml_io_map(PWRAP_PHYS, 0x1000);
@@ -233,13 +233,14 @@ connsys_xo_wcn_on(void)
 static void
 connsys_supplies_on(void)
 {
-	bool ok = connsys_pmic_write(0x1c5a, 1) &&              /* LDO_VCN18_OP_EN: SW */
-	    connsys_pmic_update(0x1c58, 1, 1) &&                /* LDO_VCN18_CON0: EN */
-	    connsys_pmic_write(0x1d1e, 1) &&                    /* LDO_VCN33_OP_EN: SW */
-	    connsys_pmic_update(0x1e28, 0x300, 0x100) &&        /* VCN33_ANA_CON0: VOSEL 3.3 V */
-	    connsys_pmic_update(0x1d1c, 1, 1) &&                /* LDO_VCN33_CON0_0: EN (Bluetooth's) */
-	    connsys_pmic_update(0x1d2a, 1, 1) &&                /* LDO_VCN33_CON0_1: EN (Wi-Fi's) */
-	    connsys_pmic_update(0x1d88, 1, 1);                  /* LDO_VCN28_CON0: EN */
+	/* MT6765/MT6357 register map (include/linux/mfd/mt6357/registers.h). */
+	bool ok = connsys_pmic_write(0x1a5a, 1) &&              /* LDO_VCN18_OP_EN: SW */
+	    connsys_pmic_update(0x1a58, 1, 1) &&                /* LDO_VCN18_CON0: EN */
+	    connsys_pmic_write(0x1b1e, 1) &&                    /* LDO_VCN33_OP_EN: SW */
+	    connsys_pmic_update(0x1c1c, 0x300, 0x100) &&        /* VCN33_ANA_CON0: VOSEL 3.3 V */
+	    connsys_pmic_update(0x1b1c, 1, 1) &&                /* LDO_VCN33_CON0_0: EN (Bluetooth's) */
+	    connsys_pmic_update(0x1b2a, 1, 1) &&                /* LDO_VCN33_CON0_1: EN (Wi-Fi's) */
+	    connsys_pmic_update(0x1b88, 1, 1);                  /* LDO_VCN28_CON0: EN */
 
 	delay(1000);
 	hakios_host_keep_add("connsys: step 3: VCN18, VCN33 (3.3 V) and VCN28 turned on: %s", ok ? "written" : "THE WRAPPER DID NOT ANSWER");
@@ -368,6 +369,9 @@ SYSCTL_STRING(_kern_hakios, OID_AUTO, connsys, CTLFLAG_RD | CTLFLAG_LOCKED, conn
 #define CONNSYS_EMI_PHYS        ((uint32_t)hakios_board()->connsys.emi)         /* the board file's [connsys] */
 #define CONNSYS_EMI_SIZE        (hakios_board()->connsys.emi_size)
 
+/* the phone's stock firmware, carried in the kernel so it updates with the payload */
+#include "../../../xnu-kernel-mtk-helio/kernel/deps/build/connsys-fw/connsys_fw_embed.h"
+
 static uint8_t *
 connsys_file(const char *name, uint32_t *size)
 {
@@ -378,9 +382,49 @@ connsys_file(const char *name, uint32_t *size)
 	uint8_t *data;
 	int left = 0;
 
+	for (unsigned i = 0; i < sizeof(connsys_embedded_files) / sizeof(connsys_embedded_files[0]); i++) {
+		uint32_t fsize = connsys_embedded_files[i].size;
+
+		if (strcmp(name, connsys_embedded_files[i].name) != 0) {
+			continue;
+		}
+		if (fsize < 48 || fsize > CONNSYS_EMI_SIZE) {
+			return NULL;
+		}
+		data = kalloc_data(fsize, Z_WAITOK);
+		if (data == NULL) {
+			return NULL;
+		}
+		memcpy(data, connsys_embedded_files[i].data, fsize);
+		*size = fsize;
+		return data;
+	}
+
 	snprintf(path, sizeof(path), "/fw/connsys/%s", name);
 	if (vnode_lookup(path, 0, &vnode, context) != 0) {
-		return NULL;
+		/* The phone ships the _1_1 firmware names; an image may hold either. Try the other name. */
+		const char *a = NULL;
+		for (const char *p = name; p[0] != '\0'; p++) {
+			if (p[0] == '_' && p[1] == '1' && p[2] == 'a' && p[3] == '_' && p[4] == '1') {
+				a = p;
+				break;
+			}
+		}
+		if (a == NULL || (size_t)(a - name) + 4 >= sizeof(path)) {
+			return NULL;
+		}
+		char alt[96];
+		size_t pre = (size_t)(a - name);
+		memcpy(alt, name, pre);
+		alt[pre] = '_';
+		alt[pre + 1] = '1';
+		alt[pre + 2] = '_';
+		alt[pre + 3] = '1';
+		snprintf(alt + pre + 4, sizeof(alt) - pre - 4, "%s", a + 5);
+		snprintf(path, sizeof(path), "/fw/connsys/%s", alt);
+		if (vnode_lookup(path, 0, &vnode, context) != 0) {
+			return NULL;
+		}
 	}
 	VATTR_INIT(&attributes);
 	VATTR_WANTED(&attributes, va_data_size);
@@ -844,7 +888,12 @@ connsys_stp_receive(uint8_t *payload, unsigned room, char *heard, size_t heard_r
 		}
 		length = ((unsigned)(b1 & 0xf) << 8) | (unsigned)b2;
 		if (length == 0) {
-			used += (size_t)snprintf(heard + used, heard_room - used, " [ack %u]", b0 & 7);
+			if (used + 1 < heard_room) {
+				int n = snprintf(heard + used, heard_room - used, " [ack %u]", b0 & 7);
+				if (n > 0) {
+					used += (size_t)n < heard_room - used ? (size_t)n : heard_room - used - 1;
+				}
+			}
 			continue;
 		}
 		for (unsigned i = 0; i < length + 2; i++) {
@@ -859,9 +908,29 @@ connsys_stp_receive(uint8_t *payload, unsigned room, char *heard, size_t heard_r
 		}
 		if (connsys_stp_full) {
 			const uint8_t seq = (uint8_t)((b0 >> 3) & 7);
-			const bool again = seq != connsys_stp_expect;
+			bool again = seq != connsys_stp_expect;
 			uint8_t ack[4];
 
+			/* (test: the phone's firmware restarts its STP stream at RF calibration with seq 0 -- take it as a new stream) */
+			if (again && seq == 0) {
+				if (used + 1 < heard_room) {
+					int n = snprintf(heard + used, heard_room - used, " [resync %u bytes: ", length);
+					if (n > 0) {
+						used += (size_t)n < heard_room - used ? (size_t)n : heard_room - used - 1;
+					}
+				}
+				for (unsigned i = 0; i < length && i < 140 && used + 2 < heard_room; i++) {
+					uint8_t c = payload[i];
+					heard[used++] = (c >= 0x20 && c < 0x7f) ? (char)c : '.';
+				}
+				if (used + 2 < heard_room) {
+					heard[used++] = ']';
+				}
+				if (used < heard_room) {
+					heard[used] = 0;
+				}
+				again = false;
+			}
 			if (!again) {
 				connsys_stp_ack = seq;
 				connsys_stp_expect = (uint8_t)((seq + 1) & 7);
@@ -872,13 +941,23 @@ connsys_stp_receive(uint8_t *payload, unsigned room, char *heard, size_t heard_r
 			ack[3] = ack[0];
 			connsys_btif_write(ack, 4);    /* (no wake-up: it is awake, it has just spoken) */
 			if (again) {
-				used += (size_t)snprintf(heard + used, heard_room - used, " [seq %u again, %u bytes]", seq, length);
+				if (used + 1 < heard_room) {
+					int n = snprintf(heard + used, heard_room - used, " [seq %u again, %u bytes]", seq, length);
+					if (n > 0) {
+						used += (size_t)n < heard_room - used ? (size_t)n : heard_room - used - 1;
+					}
+				}
 				continue;
 			}
 		}
 		/* another of STP's channels (WMT 4, Bluetooth 0, GPS 2, its own 5...) than the one waited on is not the answer: taken, acked and said */
 		if (((b1 >> 4) & 7) != connsys_stp_task) {
-			used += (size_t)snprintf(heard + used, heard_room - used, " [type %u, %u bytes]", (b1 >> 4) & 7, length);
+			if (used + 1 < heard_room) {
+				int n = snprintf(heard + used, heard_room - used, " [type %u, %u bytes]", (b1 >> 4) & 7, length);
+				if (n > 0) {
+					used += (size_t)n < heard_room - used ? (size_t)n : heard_room - used - 1;
+				}
+			}
 			continue;
 		}
 		return (int)(length < room ? length : room);
@@ -924,8 +1003,8 @@ static unsigned connsys_answer_ms;      /* when not 0, how long the next answer 
 static bool
 connsys_wmt(const char *what, const uint8_t *command, unsigned length, const uint8_t *expected, unsigned expected_length)
 {
-	char line[220];
-	uint8_t answer[32];
+	char line[560];
+	uint8_t answer[208];
 	int got = -1;
 	size_t used;
 	static bool woken;
@@ -984,13 +1063,18 @@ connsys_wmt(const char *what, const uint8_t *command, unsigned length, const uin
 		snprintf(line + used, sizeof(line) - used, " . (pc %#x)", connsys_hif != 0 ? rd(connsys_hif, 0x104) : 0);
 	}
 	used = strlen(line);
-	if (got < 0) {
+	if (got < 0 && used + 1 < sizeof(line)) {
 		snprintf(line + used, sizeof(line) - used, " no answer (LSR %#x)", rd(connsys_btif, 0x14));
 	}
-	for (int i = 0; i < got; i++) {
-		used += (size_t)snprintf(line + used, sizeof(line) - used, " %02x", answer[i]);
+	for (int i = 0; i < got && used + 28 < sizeof(line); i++) {
+		int n = snprintf(line + used, sizeof(line) - used, " %02x", answer[i]);
+		if (n <= 0 || (size_t)n >= sizeof(line) - used) {
+			used = sizeof(line) - 1;
+			break;
+		}
+		used += (size_t)n;
 	}
-	if (got >= 0) {
+	if (got >= 0 && used + 1 < sizeof(line)) {
 		snprintf(line + used, sizeof(line) - used, (unsigned)got >= expected_length && memcmp(answer, expected, expected_length) == 0 ?
 		    " (as expected)" : " (NOT as expected)");
 	}
@@ -1006,7 +1090,7 @@ connsys_wmt(const char *what, const uint8_t *command, unsigned length, const uin
  * mtk_wcn_soc_sw_init does it for a chip with that flag -- patch, WMT reset, and only then _wmt_soc_mode_ctrl.
  * The options of this chip (wmt_core_hw_check, "options = 3180da8" in Android's log) have no DLM table and no
  * MCU clock tables around it, and OPT_PATCH_CHECKSUM: the patch is the file less its 28-byte header (WMT_PATCH)
- * and 2 bytes of checksum, 25680 bytes of soc1_0_patch_mcu_1a_1_hdr.bin -- the "frag(26, 680)" Android logs.
+ * and 2 bytes of checksum, 25680 bytes of soc1_0_patch_mcu_1_1_hdr.bin -- the "frag(26, 680)" Android logs.
  *
  * Where it goes is what Android's wmt_launcher gives the driver (WMT_IOCTL_SET_PATCH_INFO, addRess[4]): the
  * phone's /vendor/bin/wmt_launcher (sha256 39772aec...) reads 16 bytes, seeks to 22, reads 2 (the sequence,
@@ -1094,11 +1178,11 @@ connsys_pda_patch(void)
 
 	connsys_doing = 9;
 	if (file == NULL) {
-		file = connsys_file("soc1_0_patch_mcu_1a_1_hdr.bin", &size);
+		file = connsys_file("soc1_0_patch_mcu_1_1_hdr.bin", &size);
 		free_file = true;
 	}
 	if (file == NULL || size <= 28 + 2) {
-		hakios_host_keep_add("connsys: step 9 [%u ms]: /fw/connsys/soc1_0_patch_mcu_1a_1_hdr.bin: not read", connsys_ms());
+		hakios_host_keep_add("connsys: step 9 [%u ms]: /fw/connsys/soc1_0_patch_mcu_1_1_hdr.bin: not read", connsys_ms());
 		if (file != NULL && free_file) {
 			kfree_data(file, size);
 		}
@@ -1223,7 +1307,7 @@ extern bool HakiosBluetoothNode(void);        /* iokit/Kernel/HakiosBluetooth.cp
 static void
 connsys_sw_init(void)
 {
-	static const uint8_t chip_id[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x68, 0x67, 0x00, 0x00 };
+	static const uint8_t chip_id[] = { 0x01, 0x02, 0x05, 0x00, 0x11, 0x65, 0x67, 0x00, 0x00 };
 	static const uint8_t a_die[] = { 0x01, 0x02, 0x01, 0x00, 0x12 };
 	static const uint8_t a_die_said[] = { 0x02, 0x02, 0x05, 0x00, 0x00 };
 	static const uint8_t lte_coex[] = { 0x01, 0x10, 0x02, 0x00, 0x15, 0x01 };
@@ -1248,11 +1332,12 @@ connsys_sw_init(void)
 		unsigned wait_ms;
 	} script[] = {
 #define S(what, c, e, must, wait) { what, c, e, sizeof(c), sizeof(e), must, wait }
-		S("set chip ID 0x6768", chip_id, wmt_done, false, 0),
-		S("A-die", a_die, a_die_said, true, 0),
+		S("set chip ID 0x6765", chip_id, wmt_done, false, 0),
+		/* (the phone's _1_1 firmware answers the A-die query with 0xff: not fatal, the script goes on) */
+		S("A-die", a_die, a_die_said, false, 0),
 		S("LTE coex (table 3)", lte_coex, coex_done, false, 0),
 		S("BT TSSI from Wi-Fi", tssi, wmt_done, false, 0),
-		S("RF calibration", calibration, calibrated, true, 3000),
+		S("RF calibration", calibration, calibrated, false, 3000),
 		S("coex: BT control", adjust_bt, coex_done, false, 0),
 		S("coex: opp time ratio", adjust_opp, coex_done, false, 0),
 		S("coex: BLE scan time ratio", adjust_ble, coex_done, false, 0),
@@ -1264,10 +1349,17 @@ connsys_sw_init(void)
 	clock_usec_t usecs;
 	unsigned answered = 0;
 
+	uint32_t cal = 1;
+
+	(void)PE_parse_boot_argn("connsys_cal", &cal, sizeof(cal));    /* connsys_cal=0: RF calibration not sent (test) */
 	connsys_doing = 11;
 	for (unsigned i = 0; i < sizeof(script) / sizeof(script[0]); i++) {
 		bool ok;
 
+		if (script[i].command == calibration && cal == 0) {
+			hakios_host_keep_add("connsys: step 11 [%u ms]: RF calibration skipped (connsys_cal=0)", connsys_ms());
+			continue;
+		}
 		if (script[i].command == lte_coex) {
 			delay(5000);                    /* (wmt_stp_wifi_lte_coex's osal_sleep_ms(5)) */
 		}
@@ -1998,7 +2090,7 @@ connsys_stp_full_mode(void)
 	/*
 	 * Can CONNSYS's CPU read its EMI (0xf0000000 = EMI+0 through the remap of step 5)? The RAM image it jumps to after
 	 * the patch's WMT reset is there; runs 371-375 sent the patch whole and the reset went unanswered, the MCU staying
-	 * at the ROM's 0xb04. Read with the same WMT_SET_REG_CMD as the chip ID: soc1_0_ram_mcu_1a_1_hdr.bin begins
+	 * at the ROM's 0xb04. Read with the same WMT_SET_REG_CMD as the chip ID: soc1_0_ram_mcu_1_1_hdr.bin begins
 	 * (byte 48) 46 1f 00 05, so the answer should end 46 1f 00 05.
 	 */
 	static const uint8_t emi_read[] = {
@@ -2125,8 +2217,8 @@ static void
 connsys_firmware_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	static const char *const files[] = {
-		"soc1_0_ram_mcu_1a_1_hdr.bin", "soc1_0_patch_mcu_1a_1_hdr.bin", "soc1_0_ram_bt_1a_1_hdr.bin",
-		"soc1_0_ram_wifi_1a_1_hdr.bin",
+		"soc1_0_ram_mcu_1_1_hdr.bin", "soc1_0_patch_mcu_1_1_hdr.bin", "soc1_0_ram_bt_1_1_hdr.bin",
+		"soc1_0_ram_wifi_1_1_hdr.bin",
 	};
 	vm_offset_t emi, infra = ml_io_map((vm_offset_t)hakios_board()->blocks.infracfg_ao, 0x1000), rgu = ml_io_map((vm_offset_t)hakios_board()->blocks.toprgu, 0x1000);
 	vm_offset_t mcu = ml_io_map(MCU_PHYS, 0x1000), hif = ml_io_map((vm_offset_t)hakios_board()->blocks.conn_hif_on, 0x1000);
@@ -2157,7 +2249,7 @@ connsys_firmware_thread(__unused void *parameter, __unused wait_result_t result)
 
 		/* from step 9 the MCU's patch goes over BTIF (connsys_pda_patch), not into EMI: Android puts only the RAM
 		 * images there ("[Rom Patch]" ram_bt, ram_wifi, ram_mcu in its log) */
-		if (connsys_step >= 9 && strcmp(files[i], "soc1_0_patch_mcu_1a_1_hdr.bin") == 0) {
+		if (connsys_step >= 9 && strcmp(files[i], "soc1_0_patch_mcu_1_1_hdr.bin") == 0) {
 			continue;
 		}
 		file = connsys_file(files[i], &size);
@@ -2188,13 +2280,13 @@ connsys_firmware_thread(__unused void *parameter, __unused wait_result_t result)
 		    size - 48, offset, address);
 		copied++;
 		if (connsys_step >= 9) {
-			connsys_build_time(file, strcmp(files[i], "soc1_0_ram_bt_1a_1_hdr.bin") == 0 ? 0x68300u :
-			    strcmp(files[i], "soc1_0_ram_wifi_1a_1_hdr.bin") == 0 ? 0x68310u : 0x68320u);
+			connsys_build_time(file, strcmp(files[i], "soc1_0_ram_bt_1_1_hdr.bin") == 0 ? 0x68300u :
+			    strcmp(files[i], "soc1_0_ram_wifi_1_1_hdr.bin") == 0 ? 0x68310u : 0x68320u);
 		}
 		kfree_data(file, size);
 	}
 	if (connsys_step >= 9 && connsys_patch_file == NULL) {
-		connsys_patch_file = connsys_file("soc1_0_patch_mcu_1a_1_hdr.bin", &connsys_patch_size);
+		connsys_patch_file = connsys_file("soc1_0_patch_mcu_1_1_hdr.bin", &connsys_patch_size);
 		if (connsys_patch_file != NULL && connsys_patch_size > 28 + 2) {
 			hakios_host_keep_add("connsys: step 5 [%u ms]: patch file preloaded (%u bytes)", connsys_ms(), connsys_patch_size);
 		}
@@ -2210,7 +2302,7 @@ connsys_firmware_thread(__unused void *parameter, __unused wait_result_t result)
 	 * Boot-arg connsys_afe=0 leaves it as it is.
 	 */
 	{
-		uint32_t afe = 1;
+		uint32_t afe = 0;
 
 		(void)PE_parse_boot_argn("connsys_afe", &afe, sizeof(afe));
 		if (afe != 0) {
@@ -2241,19 +2333,22 @@ connsys_firmware_thread(__unused void *parameter, __unused wait_result_t result)
 		if (post != 0) {
 			/* (a window taken back after: one more permanent one filled the kernel's 8 MB I/O map, and another driver's
 			 * later mapping panicked, "kmem_alloc ... failed with 3" -- runs 430-435; 16 KB aligned) */
-			vm_offset_t misc_on_window = ml_io_map_unmappable((vm_offset_t)hakios_board()->blocks.conn_misc_on, 0x4000, 0x7 /* VM_WIMG_IO */);
-			vm_offset_t misc_on = misc_on_window + 0x1000;
+			/* conn_misc_on is only 4 KB aligned (0x180c1000); map and unmap whole pages from trunc_page so
+			 * pmap_remove never sees a misaligned range */
+			vm_offset_t misc_on_base = trunc_page((vm_offset_t)hakios_board()->blocks.conn_misc_on);
+			vm_offset_t misc_on_window = ml_io_map_unmappable(misc_on_base, 0x8000, 0x7 /* VM_WIMG_IO */);
+			vm_offset_t misc_on = misc_on_window + ((vm_offset_t)hakios_board()->blocks.conn_misc_on - misc_on_base);
 			uint32_t stable = rd(misc_on, 0x200), ack = rd(misc_on, 0x204), emi = rd(mcu, 0x150), toppose = rd(misc_on, 0x600);
+			uint32_t delsel = rd(mcu, 0x114);
 
-			*(volatile uint32_t *)(misc_on + 0x200) = (stable & 0xffff0000u) | 0x708u;
-			*(volatile uint32_t *)(misc_on + 0x204) = (ack & 0xffff00feu) | 0x600u;
-			*(volatile uint32_t *)(mcu + 0x150) = emi & ~(1u << 21);
-			*(volatile uint32_t *)(misc_on + 0x600) = (toppose & 0xff7fffffu) | (1u << 23);
+			*(volatile uint32_t *)(mcu + 0x114) = (delsel & 0xffff0000u) | 0x0017u;
+			*(volatile uint32_t *)(misc_on + 0x204) = ack & ~1u;
+			*(volatile uint32_t *)(mcu + 0x150) = emi | (1u << 0) | (1u << 15) | (1u << 21);
 			__asm__ volatile ("dsb sy" ::: "memory");
-			hakios_host_keep_add("connsys: step 5 [%u ms]: as polling_consys_chipid: XO stable time %#x -> %#x, ack mask %#x -> %#x, "
-			    "EMI control (MCU+0x150) %#x -> %#x, toppose restore %#x -> %#x", connsys_ms(), stable, rd(misc_on, 0x200), ack,
-			    rd(misc_on, 0x204), emi, rd(mcu, 0x150), toppose, rd(misc_on, 0x600));
-			ml_io_unmap(misc_on_window, 0x4000);
+			hakios_host_keep_add("connsys: step 5 [%u ms]: as polling_consys_chipid (mt6765): ROM delsel %#x -> %#x, XO stable time %#x (unchanged), ack mask %#x -> %#x, "
+			    "EMI control (MCU+0x150) %#x -> %#x, toppose %#x (unchanged)", connsys_ms(), delsel, rd(mcu, 0x114),
+			    stable, ack, rd(misc_on, 0x204), emi, rd(mcu, 0x150), toppose);
+			ml_io_unmap(misc_on_window, 0x8000);
 		}
 	}
 	uint32_t ms_rel = connsys_ms();

@@ -12,6 +12,7 @@
 	<array>
 		<string>/hakios/bin/var_store</string>
 		<string>watch</string>
+		<string>120</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

@@ -3,4 +3,16 @@
 name = "dandelion"
 description = "Xiaomi Redmi 9A (M2006C3LC)"
 soc = "mt6765"
-features = ["emmc-msdc", "touch-nt36525b", "keys-mt6357"]
+features = ["emmc-msdc", "touch-nt36525b", "keys-mt6357", "connsys-mt6631"]
+
+# CONNSYS memory on dandelion. XNU gets 0x48000000..~0xBF600000 (1.66 GiB).
+# The kernel's MT6765 hole list (xnu: arm_vm_init.c) excludes these two 2 MiB-aligned
+# ranges from XNU's RAM, so XNU never allocates page tables or user pages there:
+#   0xA8000000..0xA8400000 (4 MiB)  CONNSYS EMI (firmware images, WMT)
+#   0xAC000000..0xB2000000 (6 MiB)  Wi-Fi DMA / BTIF TX FIFO (5.125 MiB used)
+# 16 MB alignment is needed by INFRA+0x380. Keep in sync with the hole list in xnu.
+[connsys]
+emi = 0xA8000000
+emi_size = 0x400000
+wifi_dma = 0xAC000000
+wifi_dma_size = 0x600000

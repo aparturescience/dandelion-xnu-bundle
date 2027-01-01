@@ -197,6 +197,8 @@ enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3,
 
 static const char interface_name[16] = "en0";   /* (bsd/dev/hakios_net.c makes one interface, and that is its name) */
 
+extern void hakios_host_keep_add(const char *format, ...) __printflike(1, 2);
+
 static LCK_GRP_DECLARE(apple80211_lock_group, "hakios-apple80211");
 static LCK_MTX_DECLARE(apple80211_lock, &apple80211_lock_group);
 static unsigned result_next;                    /* which of what the last scan heard a SCAN_RESULT request gets next */
@@ -318,12 +320,12 @@ get(struct apple80211req *request)
 		/*
 		 * What the card can do, a bit each (apple80211_var.h: APPLE80211_CAP_*): the 13 bytes are the
 		 * bits alone, from the first (the framework hands in a buffer that begins after the old
-		 * header's version word). AES, AES-CCM, power management, short slot and preamble, WPA2, WME,
-		 * short guard interval at 20 MHz. Read wrong, the framework sees no WPA2 and builds no join
-		 * for a WPA2 network ("Unable to join").
+		 * header's version word). TKIP (1, needed when an AP's RSN IE uses TKIP as group cipher),
+		 * AES (2), AES-CCM (3), power management (6), short slot (9) and preamble (10), WPA2 (14),
+		 * WME (17), short guard interval at 20 MHz (19).
 		 */
 		uint8_t bits[13] = { 0 };
-		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
+		static const uint8_t has[] = { 1, 2, 3, 6, 9, 10, 14, 17, 19 };
 
 		for (unsigned i = 0; i < sizeof(has); i++) {
 			bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
@@ -535,6 +537,7 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	int error;
 
 	if (request->req_len < offsetof(struct apple80211_assoc, rest)) {
+		snprintf(said, said_size, " (a join: req_len %u < %zu)", request->req_len, offsetof(struct apple80211_assoc, rest));
 		return EINVAL;
 	}
 	asked = kalloc_data(sizeof(*asked), Z_WAITOK | Z_ZERO);
@@ -605,6 +608,8 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	case 10:
 		return set_scan(request, said, said_size);
+	case 422:                              /* _WiFiDeviceSet6GDisableMode: no 6 GHz band here */
+		return 0;
 	default:
 		return EOPNOTSUPP;
 	}

@@ -15,7 +15,7 @@
  *   12  driver own (CONN_HIF_ON_LPCTL), the rings set up as halWpdmaInitRing does -- TX 3 for the download, RX 1
  *       for the ROM's events -- and the ROM asked for the hardware's and firmware's versions (INIT_CMD_ID_ACCESS_REG
  *       of TOP_HVR and TOP_FVR, wlanSetChipEcoInfo: "HW[0x00008a00] SW[0x00008a00]" on Android)
- *   13  WIFI_RAM_CODE_soc1_0_1a_1.bin in, region by region (its tailer: five): three through the DMA (a
+ *   13  WIFI_RAM_CODE_soc1_0_1_1.bin in, region by region (its tailer: five): three through the DMA (a
  *       DOWNLOAD_CONFIG, answered, then 2 KB at a time) and two copied into CONNSYS's memory, then WIFI_START,
  *       answered, and the firmware's ready bits (sw_sync0)
  *   14  the running firmware's commands (TX 15, a 64-byte WIFI_CMD header; its events on RX 1 behind a 16-byte RX
@@ -59,15 +59,22 @@ extern void delay(int usec);
 #define WF_CSR_SIZE             0x100000u
 
 /* the 1 MB of the AP's memory the DMA is shown (HAKIOS_WIFI_DMA_PHYS, sys/hakios_input.h; BTIF's FIFO at +0) */
-#define WF_DESC                 0x04000u        /* the rings' descriptors, 0x200 a ring */
-#define WF_BUFS                 0x10000u        /* their buffers, 4 KB a slot */
-#define WF_SLOTS                32u
+#define WF_DESC                 0x04000u        /* the rings' descriptors, 0x1000 a ring */
+#define WF_BUFS                 0x0E000u        /* their buffers, 4 KB a slot */
+#define WF_SLOTS                256u
+#define WF_RX_EVENT_SLOTS       16u
+#define WF_TX_DESC_COUNT        4u
 #define WF_SLOT_SIZE            0x1000u
 #define WF_RX_BUF_SIZE          3840u           /* RX_BUFFER_NORMSIZE */
 
 /* PDMA (PCIE_HIF_BASE 0x4000: mt66xx_reg.h, connac_reg.h) */
 #define WPDMA_APSRC_ACK         0x4160u
+#define CONN_DUMMY_CR           0x40A8u
+#define PDMA_DUMMY_MAGIC_NUM    0x13u
+#define MCU2HOST_SW_INT_SET     0x410Cu
+#define MCU2HOST_SW_INT_STA     0x41F0u
 #define MCU2HOST_SW_INT_ENA     0x41F4u
+#define PDMA_HIF_RESET          0x50000100u
 #define WPDMA_INT_STA           0x4200u
 #define WPDMA_INT_MSK           0x4204u
 #define WPDMA_GLO_CFG           0x4208u
@@ -78,7 +85,13 @@ extern void delay(int usec);
 #define WPDMA_TX_RING_EXT       0x4500u         /* + 4 a ring: the base's bits 32 and up */
 #define WPDMA_RX_RING_EXT       0x4580u
 #define CONN_HIF_ON_LPCTL       0x7000u         /* bit 0 the firmware owns it, bit 1 the driver asks for it */
+#define CONN_HIF_ON_IRQ_STAT    0x7004u
 #define CONN_HIF_ON_IRQ_ENA     0x7008u
+#define CONN_HIF_ON_DBGCR01     0x7104u
+#define CONN_CFG_BASE           0x80020000u
+#define CONN_CFG_CHIP_ID        (CONN_CFG_BASE + 0x1010u)
+#define CONN_CFG_ON_BASE        0x81021000u
+#define CONN_MCU_CONFG_ON_BASE  0x81030000u
 
 /* WPDMA_GLO_CFG, field_conn */
 #define GLO_TX_DMA_EN           (1u << 0)
@@ -103,6 +116,7 @@ extern void delay(int usec);
 #define INIT_CMD_ID_DOWNLOAD_CONFIG     1
 #define INIT_CMD_ID_WIFI_START          2
 #define INIT_CMD_ID_ACCESS_REG          3
+#define INIT_CMD_ID_QUERY_PENDING_ERROR 4
 #define INIT_EVENT_ID_CMD_RESULT        1
 #define INIT_EVENT_ID_ACCESS_REG        2
 #define INIT_RXD_SIZE                   16      /* CONNAC_INIT_EVT_RX_DESC_LENGTH */
@@ -123,6 +137,9 @@ extern void delay(int usec);
 
 static vm_offset_t wf_csr, wf_dma;
 static uint8_t wf_seq;
+
+static uint32_t wf_rd(uint32_t chip);
+static volatile uint32_t *wf_desc(bool tx, unsigned ring, unsigned slot);
 static bool wf_tx_ok;
 
 /* the TX rings this driver uses, gen4m's numbering (TX_RING_*_IDX) and the hardware's (connac_bus_info) */
@@ -132,6 +149,51 @@ static const uint32_t wf_tx_sw[WF_TX_COUNT] = { 0, 2, 3 };     /* (what the base
 static uint32_t wf_tx_cidx[WF_TX_COUNT];
 enum { WF_RX_DATA = 0, WF_RX_EVENT = 1, WF_RX_COUNT };
 static uint32_t wf_rx_cidx[WF_RX_COUNT];
+
+#if 0
+static void
+wf_diag(const char *where)
+{
+	const uint32_t tx0 = WPDMA_TX_RING;
+	const uint32_t tx3 = WPDMA_TX_RING + 3u * 0x10u;
+	const uint32_t tx15 = WPDMA_TX_RING + 15u * 0x10u;
+	const uint32_t rx0 = WPDMA_RX_RING;
+	const uint32_t rx1 = WPDMA_RX_RING + 1u * 0x10u;
+
+	hakios_host_keep_add("connsys: wifi diag %s: LPCTL %#x IRQ_STAT %#x IRQ_ENA %#x DBGCR01 %#x SW_SYNC0 %#x CHIP_ID %#x",
+	    where, wf_rd(CONN_HIF_ON_LPCTL), wf_rd(CONN_HIF_ON_IRQ_STAT), wf_rd(CONN_HIF_ON_IRQ_ENA),
+	    wf_rd(CONN_HIF_ON_DBGCR01), wf_rd(SW_SYNC0), wf_rd(CONN_CFG_CHIP_ID));
+	hakios_host_keep_add("connsys: wifi diag %s: HOST_CSR base %#x rgu %#x wfsys %#x pwr %#x fw_own %#x mbx %#x/%#x/%#x/%#x cfg_on %#x haddr %#x",
+	    where, wf_rd(0x7100u), wf_rd(0x7108u), wf_rd(0x710cu), wf_rd(0x7114u), wf_rd(0x7118u),
+	    wf_rd(0x711cu), wf_rd(0x7120u), wf_rd(0x7124u), wf_rd(0x7128u), wf_rd(0x712cu), wf_rd(0x704cu));
+	hakios_host_keep_add("connsys: wifi diag %s: GLO %#x INT_STA %#x INT_MSK %#x SW_INT_STA %#x SW_INT_ENA %#x HIF_RESET %#x RST_PTR %#x PAUSE %#x",
+	    where, wf_rd(WPDMA_GLO_CFG), wf_rd(WPDMA_INT_STA), wf_rd(WPDMA_INT_MSK), wf_rd(MCU2HOST_SW_INT_STA),
+	    wf_rd(MCU2HOST_SW_INT_ENA), wf_rd(PDMA_HIF_RESET), wf_rd(WPDMA_RST_PTR), wf_rd(WPDMA_PAUSE_TX_Q));
+	/* The CONN_CFG_ON and CONN_MCU_CONFG_ON ranges are not readable through
+	 * this Wi-Fi CSR aperture on MT6631; probing them causes a synchronous bus
+	 * abort. Keep the diagnostic checkpoint without touching those ranges. */
+	hakios_host_keep_add("connsys: wifi diag %s: CONN_ON/MCU_CFG reads skipped (unsafe CSR aperture)", where);
+	hakios_host_keep_add("connsys: wifi diag %s: TX0 %08x/%08x/%08x/%08x TX3 %08x/%08x/%08x/%08x TX15 %08x/%08x/%08x/%08x RX0 %08x/%08x/%08x/%08x RX1 %08x/%08x/%08x/%08x",
+	    where, wf_rd(tx0), wf_rd(tx0 + 4), wf_rd(tx0 + 8), wf_rd(tx0 + 12), wf_rd(tx3), wf_rd(tx3 + 4),
+	    wf_rd(tx3 + 8), wf_rd(tx3 + 12), wf_rd(tx15), wf_rd(tx15 + 4), wf_rd(tx15 + 8), wf_rd(tx15 + 12),
+	    wf_rd(rx0), wf_rd(rx0 + 4), wf_rd(rx0 + 8), wf_rd(rx0 + 12), wf_rd(rx1), wf_rd(rx1 + 4),
+	    wf_rd(rx1 + 8), wf_rd(rx1 + 12));
+}
+
+static void
+wf_transport_diag(const char *where)
+{
+	const uint32_t tx3 = WPDMA_TX_RING + 3u * 0x10u;
+	const uint32_t tx15 = WPDMA_TX_RING + 15u * 0x10u;
+	const volatile uint32_t *d3 = wf_desc(true, WF_TX_FWDL, wf_tx_cidx[WF_TX_FWDL]);
+	const volatile uint32_t *d15 = wf_desc(true, WF_TX_CMD, wf_tx_cidx[WF_TX_CMD]);
+
+	hakios_host_keep_add("connsys: transport %s: GLO %#x bypass9 %u TX3 %u/%u next %u desc %08x/%08x/%08x/%08x TX15 %u/%u next %u desc %08x/%08x/%08x/%08x",
+	    where, wf_rd(WPDMA_GLO_CFG), (wf_rd(WPDMA_GLO_CFG) >> 9) & 1u,
+	    wf_rd(tx3 + 8), wf_rd(tx3 + 0xc), wf_tx_cidx[WF_TX_FWDL], d3[0], d3[1], d3[2], d3[3],
+	    wf_rd(tx15 + 8), wf_rd(tx15 + 0xc), wf_tx_cidx[WF_TX_CMD], d15[0], d15[1], d15[2], d15[3]);
+}
+#endif
 
 static uint32_t
 wf_ms(void)
@@ -197,13 +259,34 @@ wf_wr(uint32_t chip, uint32_t value)
 static volatile uint32_t *
 wf_desc(bool tx, unsigned ring, unsigned slot)
 {
-	return (volatile uint32_t *)(wf_dma + WF_DESC + ((tx ? 0 : WF_TX_COUNT) + ring) * 0x200u + slot * 16u);
+	const unsigned logical = tx ? wf_tx_sw[ring] : ring;
+
+	/* TX descriptor memory follows stock software-ring numbering: data 0,
+	 * command 2, firmware download 3. Ring 1 is intentionally unused. */
+	return (volatile uint32_t *)(wf_dma + WF_DESC +
+	    ((tx ? 0 : WF_TX_DESC_COUNT) + logical) * 0x1000u + slot * 16u);
+}
+
+static unsigned
+wf_ring_slots(bool tx, unsigned ring)
+{
+	return tx || ring == WF_RX_DATA ? WF_SLOTS : WF_RX_EVENT_SLOTS;
 }
 
 static uint32_t
 wf_buf_offset(bool tx, unsigned ring, unsigned slot)
 {
-	return WF_BUFS + ((tx ? 0 : WF_TX_COUNT) + ring) * (WF_SLOTS * WF_SLOT_SIZE) + slot * WF_SLOT_SIZE;
+	uint32_t offset = WF_BUFS;
+
+	if (tx) {
+		offset += wf_tx_sw[ring] * WF_SLOTS * WF_SLOT_SIZE;
+	} else {
+		offset += WF_TX_DESC_COUNT * WF_SLOTS * WF_SLOT_SIZE;
+		if (ring == WF_RX_EVENT) {
+			offset += WF_SLOTS * WF_SLOT_SIZE;
+		}
+	}
+	return offset + slot * WF_SLOT_SIZE;
 }
 
 /* the rings, as halWpdmaInitRing does it: the DMA stopped and its indices reset, each ring's base, count and
@@ -235,15 +318,32 @@ wf_rings_init(void)
 			d[3] = 0;
 		}
 		wf_tx_cidx[r] = 0;
-		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + r * 0x200u);
+		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + wf_tx_sw[r] * 0x1000u);
 		wf_wr(at + 0x8, 0);
 		wf_wr(at + 0x4, WF_SLOTS);
 		wf_wr(WPDMA_TX_RING_EXT + wf_tx_sw[r] * 4u, 0);
 	}
-	for (unsigned r = 0; r < WF_RX_COUNT; r++) {
-		uint32_t at = WPDMA_RX_RING + r * 0x10u;
+	/* Also initialize TX ring 1 (halWpdmaInitTxRing initializes all NUM_OF_TX_RING = 4 rings) */
+	{
+		const uint32_t at = WPDMA_TX_RING + 1u * 0x10u;
+		volatile uint32_t *d = (volatile uint32_t *)(wf_dma + WF_DESC + 1u * 0x1000u);
 
 		for (unsigned s = 0; s < WF_SLOTS; s++) {
+			d[s * 4 + 0] = 0;
+			d[s * 4 + 1] = 1u << 31;
+			d[s * 4 + 2] = 0;
+			d[s * 4 + 3] = 0;
+		}
+		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + 1u * 0x1000u);
+		wf_wr(at + 0x8, 0);
+		wf_wr(at + 0x4, WF_SLOTS);
+		wf_wr(WPDMA_TX_RING_EXT + 1u * 4u, 0);
+	}
+	for (unsigned r = 0; r < WF_RX_COUNT; r++) {
+		const unsigned slots = wf_ring_slots(false, r);
+		uint32_t at = WPDMA_RX_RING + r * 0x10u;
+
+		for (unsigned s = 0; s < slots; s++) {
 			volatile uint32_t *d = wf_desc(false, r, s);
 
 			d[0] = HAKIOS_WIFI_DMA_PHYS + wf_buf_offset(false, r, s);
@@ -251,10 +351,10 @@ wf_rings_init(void)
 			d[2] = 0;
 			d[3] = 0;
 		}
-		wf_rx_cidx[r] = WF_SLOTS - 1;
-		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + (WF_TX_COUNT + r) * 0x200u);
-		wf_wr(at + 0x8, WF_SLOTS - 1);
-		wf_wr(at + 0x4, WF_SLOTS);
+		wf_rx_cidx[r] = slots - 1;
+		wf_wr(at + 0x0, HAKIOS_WIFI_DMA_PHYS + WF_DESC + (WF_TX_DESC_COUNT + r) * 0x1000u);
+		wf_wr(at + 0x8, slots - 1);
+		wf_wr(at + 0x4, slots);
 		wf_wr(WPDMA_RX_RING_EXT + r * 4u, 0);
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
@@ -262,10 +362,22 @@ wf_rings_init(void)
 	/* rx done 0 and 1, tx done of rings 0, 3 and 15, the MCU's software interrupt: Android's 0x20080093 */
 	wf_wr(WPDMA_INT_MSK, (1u << 0) | (1u << 1) | (1u << (4 + 0)) | (1u << (4 + 3)) | (1u << (4 + 15)) | (1u << 29));
 	glo = wf_rd(WPDMA_GLO_CFG) & ~((3u << 4) | (3u << 10));
-	glo |= GLO_TX_DMA_EN | GLO_RX_DMA_EN | GLO_BT_SIZE_3 | GLO_ADDR_EXT_EN | GLO_TX_WB_DDONE | GLO_MULTI_DMA_EN_2 |
-	    GLO_FIFO_LITTLE_ENDIAN | GLO_CLK_GATE_DIS;
+	glo |= GLO_TX_DMA_EN | GLO_RX_DMA_EN | GLO_BT_SIZE_3 | GLO_TX_WB_DDONE |
+	    GLO_MULTI_DMA_EN_2 | GLO_FIFO_LITTLE_ENDIAN | GLO_ADDR_EXT_EN | GLO_CLK_GATE_DIS;
 	wf_wr(WPDMA_GLO_CFG, glo);
 	wf_wr(WPDMA_PAUSE_TX_Q, 0);
+	wf_wr(CONN_DUMMY_CR, PDMA_DUMMY_MAGIC_NUM);
+}
+
+static uint32_t
+wf_sum8(const uint8_t *data, uint32_t length)
+{
+	uint32_t sum = 0;
+
+	for (uint32_t i = 0; i < length; i++) {
+		sum += data[i];
+	}
+	return sum;
 }
 
 /* one frame into a TX ring, and the DMA waited for until it has taken it */
@@ -280,6 +392,13 @@ wf_tx(unsigned ring, const void *frame, uint32_t length)
 		return false;
 	}
 	memcpy((void *)(wf_dma + wf_buf_offset(true, ring, slot)), frame, length);
+	if (ring == WF_TX_FWDL && length > 64) {
+		const uint8_t *payload = frame + 64;
+		uint32_t last = 0;
+		memcpy(&last, payload + length - 64 - 4, 4);
+		hakios_host_keep_add("connsys: FW chunk slot %u len %u sum %#x first %#x last %#x",
+		    slot, length - 64, wf_sum8(payload, length - 64), *(const uint32_t *)payload, last);
+	}
 	d[0] = HAKIOS_WIFI_DMA_PHYS + wf_buf_offset(true, ring, slot);
 	d[2] = 0;
 	d[3] = 0;
@@ -301,7 +420,7 @@ static int
 wf_rx(unsigned ring, uint8_t *frame, uint32_t room, unsigned wait_ms)
 {
 	const uint32_t hw = WPDMA_RX_RING + ring * 0x10u;
-	uint32_t slot = (wf_rx_cidx[ring] + 1) % WF_SLOTS;
+	uint32_t slot = (wf_rx_cidx[ring] + 1) % wf_ring_slots(false, ring);
 	volatile uint32_t *d = wf_desc(false, ring, slot);
 	uint32_t length;
 
@@ -338,9 +457,14 @@ static uint8_t
 wf_init_cmd(uint8_t cid, const void *body, uint32_t body_length)
 {
 	static uint8_t frame[64 + FW_CHUNK];
-	const uint32_t length = 64 + body_length;
+	uint32_t length;
 
-	bzero(frame, 64);
+	if (body_length > FW_CHUNK || (body_length != 0 && body == NULL)) {
+		wf_tx_ok = false;
+		return ++wf_seq;
+	}
+	length = (64 + body_length + 3u) & ~3u; /* TFCB_FRAME_PAD_TO_DW */
+	bzero(frame, sizeof(frame));
 	frame[0] = (uint8_t)length;
 	frame[1] = (uint8_t)(length >> 8);
 	frame[2] = 0x00;
@@ -349,10 +473,25 @@ wf_init_cmd(uint8_t cid, const void *body, uint32_t body_length)
 	frame[7] = cid != 0 ? 2 : 3;            /* ucPktFt */
 	frame[32] = (uint8_t)(length - 32);
 	frame[33] = (uint8_t)((length - 32) >> 8);
+	/* asicFillInitCmdTxdInfo fills both the outer and inner PQ_ID fields. */
+	frame[34] = 0x00;
+	frame[35] = cid == 0 ? 0xf8 : 0x80;
 	frame[36] = cid;
 	frame[37] = 0xa0;                       /* ucPktTypeID */
 	frame[39] = ++wf_seq;
 	memcpy(frame + 64, body, body_length);
+	if (cid == INIT_CMD_ID_WIFI_START) {
+		const uint32_t *w = (const uint32_t *)frame;
+		hakios_host_keep_add("connsys: WIFI_START frame len %u words %08x %08x %08x %08x %08x %08x",
+		    length, w[0], w[1], w[2], w[3], w[4], w[5]);
+		hakios_host_keep_add("connsys: WIFI_START frame words %08x %08x %08x %08x %08x %08x",
+		    w[6], w[7], w[8], w[9], w[10], w[11]);
+		hakios_host_keep_add("connsys: WIFI_START body %08x %08x",
+		    w[16], w[17]);
+	}
+	/* The Redmi Android 10 Connac driver uses TX3 as u2TxInitCmdPort for
+	 * every INIT command, including DOWNLOAD_CONFIG, ACCESS_REG, and
+	 * WIFI_START. TX15 is reserved for normal runtime commands. */
 	wf_tx_ok = wf_tx(WF_TX_FWDL, frame, length);
 	return wf_seq;
 }
@@ -365,12 +504,19 @@ wf_init_event(uint8_t seq, uint8_t *eid, uint8_t *body, uint32_t room, unsigned 
 	int got;
 
 	while ((got = wf_rx(WF_RX_EVENT, frame, sizeof(frame), wait_ms)) >= 0) {
+		hakios_host_keep_add("connsys: RX1 raw event %d bytes dwords %08x %08x %08x %08x %08x %08x",
+		    got, ((uint32_t *)frame)[0], ((uint32_t *)frame)[1], ((uint32_t *)frame)[2],
+		    ((uint32_t *)frame)[3], ((uint32_t *)frame)[4], ((uint32_t *)frame)[5]);
 		if (got < INIT_RXD_SIZE + INIT_EVENT_SIZE) {
+			hakios_host_keep_add("connsys: RX1 short frame %d bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
+			    "%02x %02x %02x %02x", got, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[6], frame[7],
+			    frame[8], frame[9], frame[10], frame[11], frame[12], frame[13], frame[14], frame[15]);
 			continue;
 		}
 		if (frame[INIT_RXD_SIZE + 5] != seq) {
-			hakios_host_keep_add("connsys: step 12: an event %#x of sequence %u, not %u", frame[INIT_RXD_SIZE + 4],
-			    frame[INIT_RXD_SIZE + 5], seq);
+			hakios_host_keep_add("connsys: step 12: an event %#x of sequence %u, not %u (%d bytes: %02x %02x %02x %02x "
+			    "%02x %02x %02x %02x)", frame[INIT_RXD_SIZE + 4], frame[INIT_RXD_SIZE + 5], seq, got, frame[0], frame[1],
+			    frame[2], frame[3], frame[4], frame[5], frame[6], frame[7]);
 			continue;
 		}
 		*eid = frame[INIT_RXD_SIZE + 4];
@@ -389,8 +535,11 @@ static int
 wf_init_cmd_result(uint8_t cid, const void *body, uint32_t body_length, unsigned wait_ms)
 {
 	uint8_t seq = wf_init_cmd(cid, body, body_length), eid = 0, result[4] = { 0xff };
+	int got = wf_tx_ok ? wf_init_event(seq, &eid, result, sizeof(result), wait_ms) : -1;
 
-	if (!wf_tx_ok || wf_init_event(seq, &eid, result, sizeof(result), wait_ms) < 1 || eid != INIT_EVENT_ID_CMD_RESULT) {
+	if (!wf_tx_ok || got < 1 || eid != INIT_EVENT_ID_CMD_RESULT) {
+		hakios_host_keep_add("connsys: init cmd %u (seq %u): tx %s, event %#x, %d bytes", cid, seq,
+		    wf_tx_ok ? "taken" : "NOT TAKEN", eid, got);
 		return -1;
 	}
 	return result[0];
@@ -429,6 +578,31 @@ wf_driver_own(void)
 	return false;
 }
 
+static void
+wf_hif_startup_preflight(void)
+{
+	const uint32_t sync = wf_rd(SW_SYNC0);
+	const uint32_t glo = wf_rd(WPDMA_GLO_CFG);
+
+	/* wlanDownloadFW() checks whether Wi-Fi is already ready before starting a
+	 * new download.  On the bare-metal path there is no full wlanPowerOffWifi()
+	 * implementation, so perform the safe HIF portion of that reinitialization
+	 * and record the state rather than carrying stale DMA state into FWDL. */
+	hakios_host_keep_add("connsys: FWDL preflight SW_SYNC0 %#x ready %u GLO %#x LPCTL %#x",
+	    sync, (sync & SW_READY_BITS) == SW_READY_BITS, glo, wf_rd(CONN_HIF_ON_LPCTL));
+	if ((sync & SW_READY_BITS) == SW_READY_BITS) {
+		wf_wr(WPDMA_GLO_CFG, glo & ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));
+		for (unsigned i = 0; i < 100 && (wf_rd(WPDMA_GLO_CFG) & (GLO_TX_DMA_BUSY | GLO_RX_DMA_BUSY)); i++)
+			delay(1000);
+		wf_wr(WPDMA_RST_PTR, 0xffffffffu);
+		wf_wr(WPDMA_INT_STA, 0xffffffffu);
+		wf_wr(WPDMA_PAUSE_TX_Q, 0);
+		__asm__ volatile ("dsb sy" ::: "memory");
+		hakios_host_keep_add("connsys: FWDL preflight stale-ready HIF cleared GLO %#x INT_STA %#x",
+		    wf_rd(WPDMA_GLO_CFG), wf_rd(WPDMA_INT_STA));
+	}
+}
+
 static bool
 wf_step12(void)
 {
@@ -441,6 +615,7 @@ wf_step12(void)
 		hakios_host_keep_add("connsys: step 12: no window for the Wi-Fi's registers or its memory");
 		return false;
 	}
+	wf_hif_startup_preflight();
 	lpctl = wf_rd(CONN_HIF_ON_LPCTL);
 	own = wf_driver_own();
 	hakios_host_keep_add("connsys: step 12 [%u ms]: driver own %s in %u ms (LPCTL %#x -> %#x), sw_sync0 %#x, GLO_CFG %#x",
@@ -450,6 +625,24 @@ wf_step12(void)
 		return false;
 	}
 	wf_wr(CONN_HIF_ON_IRQ_ENA, 1);          /* asicCapInit */
+	/* asicPcieDmaShdlInit (cmm_asic_connac.c): called in halHifSwInfoInit before halWpdmaInitRing */
+	{
+		const uint32_t base = 0x5000A000u;
+		uint32_t max_sz = wf_rd(base + 0x1cu);
+		uint32_t refill_before = wf_rd(base + 0x10u);
+		uint32_t gp0_before = wf_rd(base + 0x20u);
+
+		max_sz &= ~0x0fff0fffu;
+		max_sz |= (0x1u << 0) | (0x18u << 16);
+		wf_wr(base + 0x1cu, max_sz);
+		wf_wr(base + 0x10u, 0xfffe0000u);
+		wf_wr(base + 0x20u, (0x3u << 0) | (0xfffu << 16));
+		for (uint32_t g = 1; g <= 14; g++) {
+			wf_wr(base + 0x20u + g * 4u, 0);
+		}
+		hakios_host_keep_add("connsys: step 12: DMASHDL init max_sz %#x refill %#x->%#x gp0 %#x->%#x",
+		    wf_rd(base + 0x1cu), refill_before, wf_rd(base + 0x10u), gp0_before, wf_rd(base + 0x20u));
+	}
 	wf_rings_init();
 	wf_wr(WPDMA_GLO_CFG, wf_rd(WPDMA_GLO_CFG) | GLO_BYPASS_DMASHDL_TX3);    /* asicEnableFWDownload */
 	hv = wf_access_reg(TOP_HVR, &hvr);
@@ -481,18 +674,472 @@ wf_emi_copy(uint32_t address, const uint8_t *data, uint32_t length)
 	return true;
 }
 
+#if 0
+static void
+wf_emi_verify(unsigned region, uint32_t address, const uint8_t *data, uint32_t length)
+{
+	const uint32_t offset = address & 0xffffffu, page = offset & ~0x3fffu;
+	const uint32_t size = (offset - page + length + 0x3fffu) & ~0x3fffu;
+	vm_offset_t window;
+	uint32_t src_sum = 2166136261u, emi_sum = 2166136261u;
+	uint32_t mismatches = 0, first_off = 0;
+	uint8_t first_exp = 0, first_got = 0;
+
+	if (offset + length > MTK_CONNSYS_EMI_SIZE) {
+		hakios_host_keep_add("connsys: step 13: EMI verify region %u out of range", region);
+		return;
+	}
+	if ((window = ml_io_map_unmappable(MTK_CONNSYS_EMI_PHYS + page, size, VM_WIMG_IO)) == 0) {
+		hakios_host_keep_add("connsys: step 13: EMI verify region %u map FAILED", region);
+		return;
+	}
+	const volatile uint8_t *emi = (const volatile uint8_t *)(window + (offset - page));
+	for (uint32_t i = 0; i < length; i++) {
+		uint8_t s = data[i];
+		uint8_t g = emi[i];
+
+		src_sum = (src_sum ^ s) * 16777619u;
+		emi_sum = (emi_sum ^ g) * 16777619u;
+		if (s != g) {
+			if (mismatches == 0) {
+				first_off = i;
+				first_exp = s;
+				first_got = g;
+			}
+			mismatches++;
+		}
+	}
+	ml_io_unmap(window, size);
+	if (mismatches == 0) {
+		hakios_host_keep_add("connsys: step 13: EMI verify region %u off %#x len %u: OK sum %08x",
+		    region, offset, length, emi_sum);
+	} else {
+		hakios_host_keep_add("connsys: step 13: EMI verify region %u off %#x len %u: MISMATCHES %u (src %08x emi %08x first @%#x %02x!=%02x)",
+		    region, offset, length, mismatches, src_sum, emi_sum, first_off, first_exp, first_got);
+	}
+}
+
+/* one ring of the firmware log: some raw bytes, then the text in it */
+#if 0
+static void
+wf_log_ring_dump(const char *name, const volatile uint8_t *r, uint32_t size, unsigned lines)
+{
+	char line[140];
+	unsigned shown = 0;
+
+	hakios_host_keep_add("connsys: step 13: %s log ring %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
+	    "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x", name, r[0], r[1], r[2], r[3], r[4],
+	    r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], r[16], r[17], r[18], r[19], r[20], r[21], r[22],
+	    r[23], r[24], r[25], r[26], r[27], r[28], r[29], r[30], r[31]);
+	for (unsigned i = 0; i < size && shown < lines; ) {
+		unsigned start, len;
+
+		while (i < size && !(r[i] >= 0x20 && r[i] < 0x7f)) i++;
+		start = i;
+		while (i < size && r[i] >= 0x20 && r[i] < 0x7f) i++;
+		len = i - start;
+		if (len >= 6) {
+			unsigned n = len < 110 ? len : 110;
+
+			for (unsigned k = 0; k < n; k++) line[k] = (char)r[start + k];
+			line[n] = 0;
+			hakios_host_keep_add("connsys: step 13: %s log %u: %s", name, shown, line);
+			shown++;
+		}
+	}
+}
+#endif
+
+/* Capture the host-interface state around WIFI_START without touching firmware
+ * EMI, which is not safe to read on this platform. */
+static void
+wf_step13_hif_dump(const char *where)
+{
+	const uint32_t tx3 = WPDMA_TX_RING + 3u * 0x10u;
+	const uint32_t tx15 = WPDMA_TX_RING + 15u * 0x10u;
+	const uint32_t rx = WPDMA_RX_RING + 1u * 0x10u;
+	const unsigned tx3_slot = (wf_tx_cidx[WF_TX_FWDL] + WF_SLOTS - 1) % WF_SLOTS;
+	const unsigned tx15_slot = (wf_tx_cidx[WF_TX_CMD] + WF_SLOTS - 1) % WF_SLOTS;
+	const unsigned rx_slot = (wf_rx_cidx[WF_RX_EVENT] + 1) % WF_RX_EVENT_SLOTS;
+	volatile uint32_t *td3 = wf_desc(true, WF_TX_FWDL, tx3_slot);
+	volatile uint32_t *td15 = wf_desc(true, WF_TX_CMD, tx15_slot);
+	volatile uint32_t *rd = wf_desc(false, WF_RX_EVENT, rx_slot);
+
+	hakios_host_keep_add("connsys: step 13: HIF %s: GLO %#x INT_STA %#x INT_MSK %#x LPCTL %#x IRQ_ENA %#x TX3 %u/%u/%u TX15 %u/%u/%u RX1 %u/%u/%u",
+	    where, wf_rd(WPDMA_GLO_CFG), wf_rd(WPDMA_INT_STA), wf_rd(WPDMA_INT_MSK), wf_rd(CONN_HIF_ON_LPCTL),
+	    wf_rd(CONN_HIF_ON_IRQ_ENA), wf_rd(tx3 + 0x8), wf_rd(tx3 + 0xc), wf_rd(tx3 + 0x4),
+	    wf_rd(tx15 + 0x8), wf_rd(tx15 + 0xc), wf_rd(tx15 + 0x4), wf_rd(rx + 0x8), wf_rd(rx + 0xc), wf_rd(rx + 0x4));
+	hakios_host_keep_add("connsys: step 13: HIF %s: TX3 slot %u %08x %08x %08x %08x; TX15 slot %u %08x %08x %08x %08x; RX1 slot %u %08x %08x %08x %08x",
+	    where, tx3_slot, td3[0], td3[1], td3[2], td3[3], tx15_slot, td15[0], td15[1], td15[2], td15[3],
+	    rx_slot, rd[0], rd[1], rd[2], rd[3]);
+	if (td15[0] >= HAKIOS_WIFI_DMA_PHYS &&
+	    td15[0] + 72u <= HAKIOS_WIFI_DMA_PHYS + HAKIOS_WIFI_DMA_SIZE) {
+		const volatile uint32_t *cmd =
+		    (const volatile uint32_t *)(wf_dma + (td15[0] - HAKIOS_WIFI_DMA_PHYS));
+		hakios_host_keep_add("connsys: step 13: HIF %s TX15 bytes 0-15: %08x %08x %08x %08x",
+		    where, cmd[0], cmd[1], cmd[2], cmd[3]);
+		hakios_host_keep_add("connsys: step 13: HIF %s TX15 bytes 16-31: %08x %08x %08x %08x",
+		    where, cmd[4], cmd[5], cmd[6], cmd[7]);
+		hakios_host_keep_add("connsys: step 13: HIF %s TX15 bytes 32-47: %08x %08x %08x %08x",
+		    where, cmd[8], cmd[9], cmd[10], cmd[11]);
+		hakios_host_keep_add("connsys: step 13: HIF %s TX15 bytes 48-63: %08x %08x %08x %08x",
+		    where, cmd[12], cmd[13], cmd[14], cmd[15]);
+		hakios_host_keep_add("connsys: step 13: HIF %s TX15 bytes 64-71: %08x %08x",
+		    where, cmd[16], cmd[17]);
+	}
+}
+
+/*
+ * Read-only firmware diagnostics. The host initialized the CONNSYS dedicated
+ * log ring at EMI+0x36500 (mtk_connsys.c connsys_log_ring): each ring has
+ * read/write indices at +0, +4 and its data buffer at +0x20, after a 0x40-byte
+ * global header. The Wi-Fi ring is the second entry (base 0x4080, 64 KB).
+ * The coredump area at EMI+0x68000 has control words through +0x120, the
+ * paged trace at +0x400 (32 KB) and paged dump at +0x8400 (32 KB). Nothing
+ * here writes EMI or changes startup state.
+ */
+#define WF_LOG_EMI_OFF          0x34000u
+#define WF_LOG_EMI_SIZE         0x18000u
+#define WF_LOG_HDR_REL          0x2500u         /* EMI+0x36500 */
+#define WF_LOG_WIFI_RING_REL    0x6580u         /* EMI+0x3a580 */
+#define WF_LOG_WIFI_BUF_REL     0x65a0u         /* EMI+0x3a5a0 */
+#define WF_LOG_WIFI_RING_SIZE   0x10000u
+#define WF_LOG_CTL_EMI_OFF      0x68000u
+#define WF_LOG_CTL_MAP_SIZE     0x14000u
+#define WF_LOG_CTL_WORDS        0x124u          /* control words through +0x120 */
+#define WF_LOG_TRACE_OFF        0x400u
+#define WF_LOG_DUMP_OFF         0x8400u
+#define WF_LOG_TRACE_SIZE       0x8000u
+#define WF_LOG_PRINT_MAX        0x4000u
+
+static unsigned
+wf_log_strings(const char *tag, const volatile uint8_t *data, uint32_t size, unsigned max_lines,
+    uint32_t *nonzero, unsigned *dropped)
+{
+	char line[130];
+	unsigned n = 0, lines = 0, drop = 0;
+	uint32_t nz = 0;
+
+	for (uint32_t i = 0; i <= size; i++) {
+		uint8_t c = i < size ? data[i] : 0;
+
+		if (i < size && c != 0) {
+			nz++;
+		}
+		if (c >= 0x20 && c < 0x7f) {
+			if (n < sizeof(line) - 1) {
+				line[n++] = (char)c;
+			}
+		} else if (n != 0) {
+			if (n >= 5) {
+				line[n] = 0;
+				if (lines < max_lines) {
+					hakios_host_keep_add("connsys: FWLOG %s: %s", tag, line);
+					lines++;
+				} else {
+					drop++;
+				}
+			}
+			n = 0;
+		}
+	}
+	if (nonzero != NULL) {
+		*nonzero = nz;
+	}
+	if (dropped != NULL) {
+		*dropped = drop;
+	}
+	return lines;
+}
+
+static void
+wf_fwlog_ring_text(const char *when, const volatile uint8_t *buf, uint32_t start, uint32_t avail)
+{
+	char line[130];
+	unsigned n = 0, lines = 0, drop = 0;
+
+	for (uint32_t i = 0; i <= avail; i++) {
+		uint8_t c = i < avail ? buf[(start + i) & (WF_LOG_WIFI_RING_SIZE - 1)] : 0;
+
+		if (c >= 0x20 && c < 0x7f) {
+			if (n < sizeof(line) - 1) {
+				line[n++] = (char)c;
+			}
+		} else if (n != 0) {
+			if (n >= 4) {
+				line[n] = 0;
+				if (lines < 24) {
+					hakios_host_keep_add("connsys: FWLOG %s: wifi ring text: %s", when, line);
+					lines++;
+				} else {
+					drop++;
+				}
+			}
+			n = 0;
+		}
+	}
+	hakios_host_keep_add("connsys: FWLOG %s: wifi ring strings %u, dropped %u", when, lines, drop);
+}
+
+static void
+wf_fwlog_dump(const char *when)
+{
+	vm_offset_t win = ml_io_map_unmappable(MTK_CONNSYS_EMI_PHYS + WF_LOG_EMI_OFF, WF_LOG_EMI_SIZE, VM_WIMG_IO);
+	static uint32_t last_rd, last_wr;
+	static bool have_last;
+
+	if (win != 0) {
+		const volatile uint32_t *hdr = (const volatile uint32_t *)(win + WF_LOG_HDR_REL);
+		const volatile char *rstr = (const volatile char *)(win + WF_LOG_HDR_REL + 56);
+		char ready[9];
+
+		for (unsigned i = 0; i < 8; i++) {
+			ready[i] = rstr[i];
+		}
+		ready[8] = 0;
+		hakios_host_keep_add("connsys: FWLOG %s: log hdr %08x+%08x %08x+%08x %08x+%08x %08x+%08x ready %.8s",
+		    when, hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7], ready);
+
+		const volatile uint32_t *ring = (const volatile uint32_t *)(win + WF_LOG_WIFI_RING_REL);
+		const uint32_t rd = ring[0], wr = ring[1];
+		uint32_t avail;
+
+		if (wr >= rd) {
+			avail = wr - rd;
+			if (avail > WF_LOG_WIFI_RING_SIZE) {
+				avail = WF_LOG_WIFI_RING_SIZE;
+			}
+		} else if (rd < WF_LOG_WIFI_RING_SIZE && wr < WF_LOG_WIFI_RING_SIZE) {
+			avail = WF_LOG_WIFI_RING_SIZE - rd + wr;
+		} else {
+			avail = 0;
+		}
+		hakios_host_keep_add("connsys: FWLOG %s: wifi ring rd %u wr %u avail %u rsvd %08x %08x %08x %08x %08x %08x",
+		    when, rd, wr, avail, ring[2], ring[3], ring[4], ring[5], ring[6], ring[7]);
+		if (avail != 0) {
+			const uint32_t start = rd & (WF_LOG_WIFI_RING_SIZE - 1);
+			const volatile uint8_t *buf = (const volatile uint8_t *)(win + WF_LOG_WIFI_BUF_REL);
+			char hex[49];
+			unsigned hn = 0;
+
+			for (unsigned i = 0; i < 16 && i < avail; i++) {
+				hn += (unsigned)snprintf(hex + hn, sizeof(hex) - hn, "%02x",
+				    buf[(start + i) & (WF_LOG_WIFI_RING_SIZE - 1)]);
+			}
+			hex[hn] = 0;
+			hakios_host_keep_add("connsys: FWLOG %s: wifi ring raw %s", when, hex);
+			if (!have_last || rd != last_rd || wr != last_wr) {
+				wf_fwlog_ring_text(when, buf, start, avail);
+			} else {
+				hakios_host_keep_add("connsys: FWLOG %s: wifi ring unchanged", when);
+			}
+		}
+		last_rd = rd;
+		last_wr = wr;
+		have_last = true;
+		ml_io_unmap(win, WF_LOG_EMI_SIZE);
+	} else {
+		hakios_host_keep_add("connsys: FWLOG %s: log EMI mapping FAILED", when);
+	}
+
+	vm_offset_t dump = ml_io_map_unmappable(MTK_CONNSYS_EMI_PHYS + WF_LOG_CTL_EMI_OFF, WF_LOG_CTL_MAP_SIZE, VM_WIMG_IO);
+	if (dump != 0) {
+		const volatile uint32_t *c = (const volatile uint32_t *)dump;
+		char line[200];
+
+		for (uint32_t off = 0; off < WF_LOG_CTL_WORDS; off += 40) {
+			int used = snprintf(line, sizeof(line), "connsys: FWLOG %s: ctl+%03x", when, off);
+
+			for (unsigned j = 0; j < 10 && off + 4 * j < WF_LOG_CTL_WORDS; j++) {
+				used += snprintf(line + used, sizeof(line) - used, " %08x", c[(off >> 2) + j]);
+			}
+			hakios_host_keep_add("%s", line);
+		}
+		for (unsigned part = 0; part < 3; part++) {
+			char text[161];
+
+			for (unsigned i = 0; i < 160; i++) {
+				uint8_t b = ((const volatile uint8_t *)dump)[WF_LOG_TRACE_OFF + part * 160 + i];
+
+				text[i] = b >= 0x20 && b < 0x7f ? (char)b : (b == 0 ? '_' : '.');
+			}
+			text[160] = 0;
+			hakios_host_keep_add("connsys: FWLOG %s: trace %u: %s", when, part, text);
+		}
+		uint32_t nz = 0;
+		unsigned drop = 0, ns;
+		char tag[64];
+
+		snprintf(tag, sizeof(tag), "%s paged trace", when);
+		ns = wf_log_strings(tag, (const volatile uint8_t *)dump + WF_LOG_TRACE_OFF, WF_LOG_TRACE_SIZE, 8, &nz, &drop);
+		hakios_host_keep_add("connsys: FWLOG %s: paged trace nonzero %u strings %u dropped %u", when, nz, ns, drop);
+		nz = 0;
+		drop = 0;
+		snprintf(tag, sizeof(tag), "%s paged dump", when);
+		ns = wf_log_strings(tag, (const volatile uint8_t *)dump + WF_LOG_DUMP_OFF, WF_LOG_TRACE_SIZE, 8, &nz, &drop);
+		hakios_host_keep_add("connsys: FWLOG %s: paged dump nonzero %u strings %u dropped %u", when, nz, ns, drop);
+
+		uint32_t pb_start = c[0x1c / 4], pb_len = c[0x20 / 4], pb_idx = c[0x24 / 4];
+
+		hakios_host_keep_add("connsys: FWLOG %s: print buf start %#x len %u idx %u", when, pb_start, pb_len, pb_idx);
+		ml_io_unmap(dump, WF_LOG_CTL_MAP_SIZE);
+
+		if (pb_start >= 0xf0000000u && pb_start < 0xf0000000u + MTK_CONNSYS_EMI_SIZE && pb_len != 0) {
+			uint32_t off = pb_start - 0xf0000000u;
+			uint32_t want = pb_len > WF_LOG_PRINT_MAX ? WF_LOG_PRINT_MAX : pb_len;
+			uint32_t base, map;
+
+			if (off + want > MTK_CONNSYS_EMI_SIZE) {
+				want = MTK_CONNSYS_EMI_SIZE - off;
+			}
+			base = off & ~0x3fffu;
+			map = (off - base + want + 0x3fffu) & ~0x3fffu;
+			if (map == 0) {
+				map = 0x4000u;
+			}
+			vm_offset_t pb = ml_io_map_unmappable(MTK_CONNSYS_EMI_PHYS + base, map, VM_WIMG_IO);
+
+			if (pb != 0) {
+				nz = 0;
+				drop = 0;
+				snprintf(tag, sizeof(tag), "%s print buf", when);
+				ns = wf_log_strings(tag, (const volatile uint8_t *)(pb + (off - base)), want, 12, &nz, &drop);
+				hakios_host_keep_add("connsys: FWLOG %s: print buf nonzero %u strings %u dropped %u",
+				    when, nz, ns, drop);
+				ml_io_unmap(pb, map);
+			}
+		}
+	} else {
+		hakios_host_keep_add("connsys: FWLOG %s: coredump EMI mapping FAILED", when);
+	}
+}
+
+/* Compare bounded EMI chunks between snapshots and report changed regions. */
+struct wf_emi_stat {
+	uint32_t off, len, sum, nz, sig;
+};
+static struct wf_emi_stat wf_emi_prev[40];
+static unsigned wf_emi_prev_n;
+
+static void
+wf_emi_scan(const char *when)
+{
+	static const struct {
+		uint32_t off, len, chunk;
+		const char *name;
+	} regions[] = {
+		{ 0x34000u, 0x18000u, 0x4000u, "log" },
+		{ 0x68000u, 0x14000u, 0x4000u, "coredump" },
+		{ 0x140000u, 0xe0000u, 0x10000u, "wifi" },
+	};
+	struct wf_emi_stat cur[40];
+	unsigned n = 0, changed = 0, sigs = 0, string_budget = 12;
+	bool first = wf_emi_prev_n == 0;
+
+	for (unsigned r = 0; r < sizeof(regions) / sizeof(regions[0]); r++) {
+		for (uint32_t at = regions[r].off; at < regions[r].off + regions[r].len; at += regions[r].chunk) {
+			const uint32_t len = regions[r].chunk;
+			vm_offset_t p;
+			uint32_t sum = 2166136261u, nz = 0, sig = 0;
+			bool was = false, dump_strings = false;
+			char tag[64];
+
+			if (n >= sizeof(cur) / sizeof(cur[0])) {
+				break;
+			}
+			p = ml_io_map_unmappable(MTK_CONNSYS_EMI_PHYS + at, len, VM_WIMG_IO);
+			if (p == 0) {
+				hakios_host_keep_add("connsys: FWLOG %s: scan mapping FAILED at %#x", when, at);
+				return;
+			}
+			const volatile uint8_t *b = (const volatile uint8_t *)p;
+
+			for (uint32_t i = 0; i < len; i++) {
+				uint8_t v = b[i];
+
+				if (v != 0) {
+					nz++;
+				}
+				sum = (sum ^ v) * 16777619u;
+				if (i + 8 <= len && v == 'E' && b[i + 1] == 'M' && b[i + 2] == 'I' && b[i + 3] == 'F' &&
+				    b[i + 4] == 'W' && b[i + 5] == 'L' && b[i + 6] == 'O' && b[i + 7] == 'G') {
+					sig++;
+				}
+			}
+			if (!first && n < wf_emi_prev_n) {
+				was = wf_emi_prev[n].sum != sum || wf_emi_prev[n].nz != nz;
+				if (was) {
+					changed++;
+					if (changed <= 20) {
+						hakios_host_keep_add("connsys: FWLOG %s: scan %s %#x changed nz %u->%u sum %08x->%08x",
+						    when, regions[r].name, at, wf_emi_prev[n].nz, nz, wf_emi_prev[n].sum, sum);
+					}
+					if (r != 0 && string_budget != 0) {
+						dump_strings = true;
+					}
+				}
+			}
+			if (dump_strings) {
+				uint32_t snz = 0;
+				unsigned sdrop = 0, maxs = string_budget > 4 ? 4 : string_budget;
+
+				snprintf(tag, sizeof(tag), "scan %s@%#x", regions[r].name, at);
+				unsigned got = wf_log_strings(tag, b, len, maxs, &snz, &sdrop);
+
+				string_budget = got >= string_budget ? 0 : string_budget - got;
+			}
+			if (sig != 0) {
+				sigs += sig;
+				if (r != 0) {
+					hakios_host_keep_add("connsys: FWLOG %s: EMIFWLOG marker at %#x x%u", when, at, sig);
+				}
+			}
+			cur[n].off = at;
+			cur[n].len = len;
+			cur[n].sum = sum;
+			cur[n].nz = nz;
+			cur[n].sig = sig;
+			n++;
+			ml_io_unmap(p, len);
+		}
+	}
+	for (unsigned i = 0; i < n; i++) {
+		wf_emi_prev[i] = cur[i];
+	}
+	wf_emi_prev_n = n;
+	hakios_host_keep_add("connsys: FWLOG %s: scan %u chunks, changed %u, EMIFWLOG %u%s", when, n, changed, sigs,
+	    first ? " (baseline)" : "");
+}
+#endif
+
+/* Capture host and firmware-visible state after WIFI_START fails. */
+static void
+wf_step13_failure_dump(void)
+{
+	const uint32_t glo = wf_rd(WPDMA_GLO_CFG);
+	const uint32_t int_sta = wf_rd(WPDMA_INT_STA);
+	const uint32_t int_msk = wf_rd(WPDMA_INT_MSK);
+	const uint32_t tx15 = WPDMA_TX_RING + 15u * 0x10u;
+	const uint32_t rx1 = WPDMA_RX_RING + 1u * 0x10u;
+
+	hakios_host_keep_add("connsys: step 13: failure regs GLO %#x INT_STA %#x INT_MSK %#x LPCTL %#x SW_SYNC0 %#x",
+	    glo, int_sta, int_msk, wf_rd(CONN_HIF_ON_LPCTL), wf_rd(SW_SYNC0));
+	hakios_host_keep_add("connsys: step 13: failure TX15 cidx %u didx %u; RX1 cidx %u didx %u",
+	    wf_rd(tx15 + 0x8), wf_rd(tx15 + 0xc), wf_rd(rx1 + 0x8), wf_rd(rx1 + 0xc));
+}
+
 static bool
 wf_step13(void)
 {
 	const uint32_t began = wf_ms();
 	uint32_t size = 0, entry = 0, at = 0, sync = 0;
-	uint8_t *file = mtk_connsys_file("WIFI_RAM_CODE_soc1_0_1a_1.bin", &size);
+	uint8_t *file = mtk_connsys_file("WIFI_RAM_CODE_soc1_0_1_1.bin", &size);
 	unsigned regions;
 	int status = -1;
 	bool ok = true;
 
 	if (file == NULL || size < 36 + 40) {
-		hakios_host_keep_add("connsys: step 13: no /fw/connsys/WIFI_RAM_CODE_soc1_0_1a_1.bin");
+		hakios_host_keep_add("connsys: step 13: no embedded WIFI_RAM_CODE_soc1_0_1_1.bin");
 		return false;
 	}
 	/* the tailer (wlanGetConnacTailerInfo): 36 bytes at the end, the regions' 40 each before it */
@@ -543,8 +1190,16 @@ wf_step13(void)
 			config[1] = length;
 			config[2] = mode;
 			status = wf_init_cmd_result(INIT_CMD_ID_DOWNLOAD_CONFIG, config, sizeof(config), 1000);
+			hakios_host_keep_add("connsys: step 13: DL_CONFIG region %u addr %#x len %u mode %#x status %d", i,
+			    address, length, mode, status);
 			for (uint32_t done = 0; status == 0 && done < length; done += FW_CHUNK, pieces++) {
-				(void)wf_init_cmd(0, file + at + done, length - done < FW_CHUNK ? length - done : FW_CHUNK);
+				const uint32_t chunk = length - done < FW_CHUNK ? length - done : FW_CHUNK;
+				uint32_t src_first = 0, src_last = 0;
+				memcpy(&src_first, file + at + done, sizeof(src_first));
+				memcpy(&src_last, file + at + done + chunk - sizeof(src_last), sizeof(src_last));
+				hakios_host_keep_add("connsys: FW chunk region %u off %#x len %u first %#x last %#x",
+				    i, at + done, chunk, src_first, src_last);
+				(void)wf_init_cmd(0, file + at + done, chunk);
 				if (!wf_tx_ok) {
 					status = -2;
 				}
@@ -561,21 +1216,50 @@ wf_step13(void)
 	if (!ok) {
 		return false;
 	}
-	/* wlanConfigWifiFunc: START_OVERRIDE_START_ADDRESS only with an entry */
+	/* wlanDownloadFW() keeps the firmware-download bypass enabled through
+	 * wlanConfigWifiFunc()/WIFI_START and disables it only after that call.
+	 * It goes directly to WIFI_START after the final download region. */
+	/* Stock wlanConfigWifiFunc(FALSE, 0, PDA_N9): PDA_N9 is zero, and this
+	 * image has no DL_VALID_RAM_ENTRY region, so override and entry are zero. */
 	{
 		uint32_t start[2] = { entry != 0 ? 1u : 0u, entry };
 		const uint32_t asked = wf_ms();
+		uint32_t now;
+		bool up;
 
+		/* Linux clears WPDMA_INT_STA after every interrupt read. We poll RX1 directly,
+		 * so clear the accumulated W1C status before the launch command. */
+		wf_wr(WPDMA_INT_STA, 0xffffffffu);
+		__asm__ volatile ("dsb sy" ::: "memory");
 		status = wf_init_cmd_result(INIT_CMD_ID_WIFI_START, start, sizeof(start), 3000);
 		for (unsigned i = 0; status == 0 && i < 500 && ((sync = wf_rd(SW_SYNC0)) & SW_READY_BITS) != SW_READY_BITS; i++) {
 			delay(10000);
 		}
-		hakios_host_keep_add("connsys: step 13 [%u ms]: WIFI_START (entry %#x) %s in %u ms; sw_sync0 %#x: %s; %u ms in all",
-		    wf_ms(), entry, status == 0 ? "answered" : status < 0 ? "NOT ANSWERED" : "REFUSED", wf_ms() - asked, sync,
-		    (sync & SW_READY_BITS) == SW_READY_BITS ? "THE WI-FI FIRMWARE IS READY" : "not ready", wf_ms() - began);
+		now = status == 0 ? sync : wf_rd(SW_SYNC0);
+		up = status == 0 && (sync & SW_READY_BITS) == SW_READY_BITS;
+		hakios_host_keep_add("connsys: step 13 [%u ms]: WIFI_START (override 0, entry 0) %s in %u ms; sw_sync0 %#x: %s; %u ms in all",
+		    wf_ms(), status == 0 ? "answered" : status < 0 ? "NOT ANSWERED" : "REFUSED", wf_ms() - asked, now,
+		    up ? "THE WI-FI FIRMWARE IS READY" : "not ready", wf_ms() - began);
+		if (!up) {
+			wf_step13_failure_dump();
+		}
+		return up;
 	}
-	return status == 0 && (sync & SW_READY_BITS) == SW_READY_BITS;
 }
+
+#if 0
+static void
+wf_query_pending_error(void)
+{
+	uint8_t seq, eid = 0, result[4] = { 0xff };
+	int got;
+
+	seq = wf_init_cmd(INIT_CMD_ID_QUERY_PENDING_ERROR, NULL, 0);
+	got = wf_tx_ok ? wf_init_event(seq, &eid, result, sizeof(result), 1000) : -1;
+	hakios_host_keep_add("connsys: pending-error cmd (seq %u): tx %s, event %#x, %d bytes, status %#x",
+	    seq, wf_tx_ok ? "taken" : "NOT TAKEN", eid, got, got > 0 ? result[0] : 0xff);
+}
+#endif
 
 /* ---- the running firmware: commands, events, frames ---- */
 

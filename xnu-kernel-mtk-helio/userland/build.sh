@@ -369,7 +369,7 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 		strip -x root/lib/libvulkan_powervr_mesa.dylib 2>/dev/null || true
 		install_name_tool -id /hakios/lib/libvulkan_powervr_mesa.dylib root/lib/libvulkan_powervr_mesa.dylib 2>/dev/null || true
 	fi
-	for zlib in libgallium-26.3.2.dylib libEGL.1.dylib libGLESv2.2.dylib libhakios-gl.dylib; do
+	for zlib in libgallium-26.3.2.dylib libEGL.1.dylib libGLESv2.2.dylib libhakios-gl.dylib libvulkan_powervr_mesa.dylib; do
 		[ -f "obj/$zlib" ] && cp "obj/$zlib" root/lib/
 	done
 	if [ -f obj/HakiosAudio ]; then

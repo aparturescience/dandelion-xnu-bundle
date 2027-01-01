@@ -27,6 +27,15 @@ keypad = 0x10010000
 spi3 = 0x11013000
 msdc0 = 0x11230000
 msdc1 = 0x11240000
+# CONNSYS (MT6631) windows from the dandelion device tree
+conn = 0x18000000               # /wifi@18000000: 1 MiB CONNSYS Wi-Fi register window
+conn_mcu = 0x18002000           # /consys@18002000, reg 0
+conn_hif_on = 0x18007000        # /consys@18002000, reg 4
+conn_top_misc_off = 0x180b1000  # /consys@18002000, reg 5
+conn_misc_on = 0x180c1000       # /consys@18002000, reg 8 (CONN_TOP_MISC_ON)
+btif = 0x1100c000               # /btif@1100c000, reg 0
+ap_dma_btif_tx = 0x11000880     # /btif@1100c000, reg 1 (BTIF TX DMA)
+conn_wbg = 0x180b6000           # CONSYS_AFE_REG_BASE (mt6765.h); CONSYS_AFE_REG_SETTING is 0 on MT6765, no write
 mfgcfg = 0x13ffe000  # mfg_cfg@13ffe000, 0x1000
 rgx = 0x13000000     # mfg_doma@13000000, 0x80000
 mmsys = 0x14000000

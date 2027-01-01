@@ -588,7 +588,7 @@ struct pvr_fence_ent {
 	uint32_t seq;
 	void *owner;
 };
-#define PVR_FENCE_RING_SIZE 128u
+#define PVR_FENCE_RING_SIZE 256u
 #define PVR_FENCE_RING_MASK (PVR_FENCE_RING_SIZE - 1u)
 static struct pvr_fence_ent gPvrFences[PVR_FENCE_RING_SIZE];
 static uint32_t gPvrFenceIdx;
@@ -915,8 +915,8 @@ HakiosPVRStart(void)
 #define PVR_BO_POOL_MAX     512u
 #define PVR_BO_POOL_MAX_SZ  (32ULL << 20)
 #define PVR_BO_POOL_LIMIT   (112ULL << 20)
-#define PVR_HWRT_POOL_MAX   32u
-#define PVR_FL_POOL_MAX     32u
+#define PVR_HWRT_POOL_MAX   64u
+#define PVR_FL_POOL_MAX     64u
 
 struct pvr_hwrt_pool_ent {
 	struct pvr_fw_obj common_fw;
@@ -2475,8 +2475,8 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 				volatile uint32_t *fu = (volatile uint32_t *)fq->timeline_ufo.va;
 				__asm__ volatile("dmb ld" ::: "memory");
 				uint32_t fcur = *fu;
-				if ((int32_t)(fq->seqno - fcur) >= 32) {
-					uint32_t wait_target = fq->seqno - 31u;
+				if ((int32_t)(fq->seqno - fcur) >= 64) {
+					uint32_t wait_target = fq->seqno - 63u;
 					uint64_t tw0 = pvr_now_us();
 					(void)pvr_wait_ufo(fq, wait_target, 5000u);
 					uint64_t twd = pvr_now_us() - tw0;
@@ -2492,8 +2492,8 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 				volatile uint32_t *gu = (volatile uint32_t *)gq->timeline_ufo.va;
 				__asm__ volatile("dmb ld" ::: "memory");
 				uint32_t gcur = *gu;
-				if ((int32_t)(gq->seqno - gcur) >= 32) {
-					uint32_t wait_target = gq->seqno - 31u;
+				if ((int32_t)(gq->seqno - gcur) >= 64) {
+					uint32_t wait_target = gq->seqno - 63u;
 					uint64_t tw0 = pvr_now_us();
 					(void)pvr_wait_ufo(gq, wait_target, 5000u);
 					uint64_t twd = pvr_now_us() - tw0;
