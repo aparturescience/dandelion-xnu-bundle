@@ -14,6 +14,6 @@ __pycache__/
 !/xnu-kernel-mtk-helio/system/*.py
 /xnu-kernel-mtk-helio/backup/
 /xnu-kernel-mtk-helio/userland/system.apfs
-/xnu-kernel-mtk-helio/fw/
-*.fw
+/xnu-kernel-mtk-helio/fw/*
+!/xnu-kernel-mtk-helio/fw/rogue_22.87.104.18_v1.fw
 tools/__pycache__/

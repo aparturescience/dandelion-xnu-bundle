@@ -6,9 +6,12 @@ This project ports Apple's open-source XNU kernel (`xnu-8796`, iOS 16 generation
 
 **UniXNU / Mu-Silicium UEFI has been removed.** This repository now uses the standalone **HakiOS-only U-Boot + bare-metal shim** boot stack (`u-boot/`, `shim/`, `dtb/`, `tools/`, `scripts/`, `build_all.sh`) and includes the **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) GPU driver** (`HakiosPVR`, `mtk_gpu.c`, `mesa-pvr/`).
 
-## Current status and handoff (2026-12-28)
+## Current status (2027-01-01)
 
-The device boots to SpringBoard with 8 cores and Zink rendering, but there is an active blocker: the PowerVR firmware heap is exhausted after ~1–2 minutes of SpringBoard because HWRT datasets / free lists / BOs are never released (`pools hwrt=456 fl=458 ... bo=3811 hwrtPool=0 fwPages=3821` → `sel=0x4b`, `vkEndCommandBuffer failed`, then JETSAM). Screen FPS is therefore not measured yet. Full state, constraints, evidence, build/deploy commands and next steps: [`docs/handoff/HANDOFF_CURRENT.md`](docs/handoff/HANDOFF_CURRENT.md), logs in `docs/handoff/logs/`, optimization history in [`docs/handoff/PERF_NOTES.md`](docs/handoff/PERF_NOTES.md).
+The device boots to SpringBoard with 8 cores, PowerVR GE8320 GPU acceleration (`fbscale=2`, `fb_zero=1`, `fb_beat=1`), working **MT6631N Wi-Fi (`en0`)** (Settings toggle, scan, WPA2 join, NTP `timed` date sync, and `var_store` password persistence), and `chronod`/`analyticsd` dropped from `root.apfs`.
+
+- **UI performance**: App Switcher hits ~50–60 fps; Settings scrolling is smoother with `HakiosPVR.cpp` pool/queue tuning (`PVR_HWRT_POOL_MAX=64`, `PVR_FL_POOL_MAX=64`, `PVR_FENCE_RING_SIZE=256`, queue depth `64`), while the Home screen remains ~5 fps because CoreAnimation + Mesa Zink submits ~25–32 renderpasses/frame (`50–73 ms` GPU + `surface_changed()` / `vm_map` overhead in `libhakios-gl.dylib` / `libvulkan_powervr_mesa.dylib`).
+- **Handoff & logs**: [`docs/handoff/HANDOFF_CURRENT.md`](docs/handoff/HANDOFF_CURRENT.md), logs in `docs/handoff/logs/`, optimization history in [`docs/handoff/PERF_NOTES.md`](docs/handoff/PERF_NOTES.md).
 
 ## What works
 
@@ -17,7 +20,8 @@ The device boots to SpringBoard with 8 cores and Zink rendering, but there is an
 | Boot | Stock Redmi 9A LK → `u-boot/prebuilt/boot-uboot-hakios.img` → bare-metal `shim/` → `/cache/hakios/dandelion.payload` (`XNU` + `ADT` + `DTB`). **No UniXNU, no UEFI.** |
 | CPU | `cpus=8`: cluster 0 `4×1900 MHz` and cluster 1 `4×1500 MHz` via `mtk_cpufreq=3` (both with `POSDIV=/2`; a live switch to `POSDIV=0` panics), Vproc 993.75 mV / VSRAM 1093.75 mV (matches the working Android recovery OPP table). LK left the ARMPLL hardware-control bits set, which made `ARMPLL_CON1` writes read-only; XNU now clears `PLLON_CON0/1` as the MTK clock driver does. DTB marks cluster 1 `small-core`, and `fb_stats=1` is currently enabled for FPS measurement |
 | Memory | **~1.66 GiB (`1632 MB`) usable RAM** (out of 2 GiB), 16K pages, `vm_compressor=2` |
-| GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` + Mesa 26.3.2 Vulkan + Zink (`mesa-pvr/`). Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=0`) with async display-fence pipelining, per-point timeline syncobj ring, GPU retirement fences on BO/RT pools, and fence-aware `kPvrVmUnmap` |
+| GPU | **PowerVR Rogue GE8320 (`BVNC 22.87.104.18`) @ `650 MHz` (`mtk_gpu=3`)** via `HakiosPVR.cpp` (`PVR_HWRT_POOL_MAX=64`, `PVR_FL_POOL_MAX=64`, `PVR_FENCE_RING_SIZE=256`, queue depth `64`) + Mesa 26.3.2 Vulkan + Zink. Zero-copy `OVL0` display scanout (`fb_zero=1`, `fb_beat=1`, `fbscale=2`) |
+| Wi-Fi | **MediaTek MT6631N CONNSYS (`en0`)** (`connsys_cal=1`, `connsys_step=17`, `wifi=1`) using exact Redmi stock `_1_1` firmware: working Settings toggle, scan, WPA2 join (`hakios_apple80211.c`), NTP date sync (`com.apple.timed`), and `var_store` persistence (`watch 120`) |
 | Storage | eMMC host (MSDC0); read-only APFS root (`system.apfs`) on `xnusys`; embedded `root.apfs` on `/dev/md1` mounted at `/hakios`; persistent `/private/var` via `var_store=1` |
 | Touch | Novatek NT36525B on SPI3 (HELITAI and BOE Dijing panel firmware support: `nt36525b_hlt.h`, `nt36525b_djn.h`) |
 | Buttons | MT6357 power/home keys and keypad-matrix volume keys |
@@ -50,7 +54,7 @@ LK (stock Redmi 9A bootloader, unlocked)
               -> launchd -> backboardd + SpringBoard (GPU-accelerated)
 ```
 
-> Note: Proprietary PowerVR firmware (`rogue_22.87.104.18_v1.fw`) and iOS system images (`system.apfs`) are NOT committed to this repository (see `.gitignore`).
+> Note: `xnu-kernel-mtk-helio/fw/rogue_22.87.104.18_v1.fw` is committed in this repository; iOS system images (`system.apfs`) are NOT committed (see `.gitignore`).
 
 ## Key boot-args (`build_all.sh`)
 
