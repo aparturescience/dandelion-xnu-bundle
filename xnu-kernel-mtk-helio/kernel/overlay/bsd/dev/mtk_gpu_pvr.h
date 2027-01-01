@@ -53,16 +53,18 @@ uint32_t mtk_pvr_fw_used_pages(void);
 uint64_t mtk_pvr_va_par(vm_offset_t va);
 
 bool mtk_pvr_kccb_send_async(const void *cmd88, uint32_t *slot_out);
+bool mtk_pvr_kccb_wait_slot(uint32_t slot, uint32_t *rtn_out, uint32_t timeout_ms);
 bool mtk_pvr_kccb_send_and_wait(const void *cmd88, uint32_t *rtn_out, uint32_t timeout_ms);
 bool mtk_pvr_mmu_flush(void);
 bool mtk_pvr_mmu_flush_if_dirty(void);
+bool mtk_pvr_slc_flush_inval(bool wait);
 
 struct pvr_vm_ctx *mtk_pvr_vm_create(void);
 void mtk_pvr_vm_destroy(struct pvr_vm_ctx *vm);
 uint32_t mtk_pvr_vm_fw_mem_ctx_addr(struct pvr_vm_ctx *vm);
 uint64_t mtk_pvr_vm_pc_pa(struct pvr_vm_ctx *vm);
 bool mtk_pvr_vm_map_pages(struct pvr_vm_ctx *vm, uint64_t gpu_va, const uint64_t *phys_pages,
-    uint32_t num_16k_pages, bool read_only, bool pm_fw_protect);
+    uint32_t num_16k_pages, bool read_only, bool pm_fw_protect, bool slc_bypass);
 void mtk_pvr_vm_unmap(struct pvr_vm_ctx *vm, uint64_t gpu_va, uint64_t size);
 uint64_t mtk_pvr_vm_lookup_pte(struct pvr_vm_ctx *vm, uint64_t gpu_va);
 

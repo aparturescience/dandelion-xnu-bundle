@@ -54,6 +54,9 @@ static uint32_t g_pvr_kccb_ok;
 static uint32_t g_pvr_irqs;
 static uint32_t g_pvr_irq_masked;
 static uint32_t g_pvr_mmu_dirty;
+static uint32_t g_pvr_slc_en = 0u;
+static uint32_t g_pvr_ace_noncoh = 1u;
+static bool g_pvr_slc_flush_ok;
 static uint64_t g_pvr_bvnc_packed;
 static bool g_pvr_ready;
 static char g_pvr_bvnc[32] = "none";
@@ -74,6 +77,8 @@ SYSCTL_UINT(_kern_hakios, OID_AUTO, pvr_kccb_ok, CTLFLAG_RD | CTLFLAG_LOCKED, &g
     "Number of KCCB commands executed by MIPS firmware");
 SYSCTL_UINT(_kern_hakios, OID_AUTO, pvr_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &g_pvr_irqs, 0,
     "Hardware GIC SPI 259 (INTID 291) interrupts received from PowerVR MIPS FW");
+SYSCTL_UINT(_kern_hakios, OID_AUTO, pvr_slc, CTLFLAG_RD | CTLFLAG_LOCKED, &g_pvr_slc_en, 0,
+    "1 when PowerVR GE8320 64 KB SLC is enabled (boot-arg pvr_slc=0 forces bypass)");
 SYSCTL_STRING(_kern_hakios, OID_AUTO, pvr_bvnc, CTLFLAG_RD | CTLFLAG_LOCKED, g_pvr_bvnc, sizeof(g_pvr_bvnc),
     "PowerVR Rogue BVNC identifier");
 
@@ -355,6 +360,9 @@ spm_domain_on(vm_offset_t spm, const struct mfg_domain *d)
 
 #define ROGUE_CR_SLC_CTRL_MISC          0x3800u
 #define ROGUE_CR_SLC_CTRL_BYPASS        0x3828u
+/* Bypass SLC for MMU page-table walks (DM_MMU + REQ_MMU_PC/PD/PT) and Host/FW
+ * (DM_HOST_META + REQ_HOST/META) while keeping all graphics DMs cached in SLC. */
+#define PVR_SLC_BYPASS_MMU_FW_MASK      0x0000000000003E30ULL
 #define ROGUE_CR_AXI_ACE_LITE_CONFIG    0x38c0u
 #define ROGUE_CR_SYS_BUS_SECURE         0xa100u
 
@@ -822,6 +830,31 @@ pvr_fwccb_drain(void)
 				}
 				hakios_keep("mtk_gpu: FWCCB[%u] FW_PF fa=%#x:%#x pte=%#x cur=%#x",
 				    cur, m3, m2, pte, g_fw_cursor << PVR_MIPS_PAGE_SHIFT);
+			} else if (m0 == (109u | PVR_CMD_MAGIC_SHIFTED)) {
+				static uint32_t g_restart_logged;
+				hakios_keep("mtk_gpu: FWCCB[%u] REQUEST_GPU_RESTART flags=%#x d0=%#x d1=%#x", cur, m1, m2, m3);
+				if (g_restart_logged++ == 0 && g_hwrinfo.va != 0) {
+					FlushPoC_DcacheRegion(g_hwrinfo.va, 2336u);
+					hakios_keep("mtk_gpu: HWR req=%#llx mmu=%#llx pc=%#llx fr=%u hwrt=%#x num=%u ev=%#x rf=%#x type=%u dm=%u",
+					    (unsigned long long)r64_off(g_hwrinfo.va, 0u),
+					    (unsigned long long)r64_off(g_hwrinfo.va, 8u),
+					    (unsigned long long)r64_off(g_hwrinfo.va, 16u),
+					    r32_off(g_hwrinfo.va, 48u), r32_off(g_hwrinfo.va, 56u),
+					    r32_off(g_hwrinfo.va, 60u), r32_off(g_hwrinfo.va, 64u),
+					    r32_off(g_hwrinfo.va, 68u), r32_off(g_hwrinfo.va, 72u),
+					    r32_off(g_hwrinfo.va, 76u));
+				}
+			} else if (m0 == (107u | PVR_CMD_MAGIC_SHIFTED)) {
+				/* ROGUE_FWIF_FWCCB_CMD_UPDATE_STATS: count silently instead of spamming IRQ logs */
+				static uint32_t g_fw_stats_logged, g_fw_oom_cnt, g_fw_pr_cnt;
+				if (m2 == 2u) g_fw_oom_cnt++;
+				else if (m2 == 1u) g_fw_pr_cnt++;
+				if (g_fw_stats_logged++ < 4u || (g_fw_oom_cnt && (g_fw_oom_cnt % 64u) == 0u)) {
+					hakios_keep("mtk_gpu: FWCCB[%u] UPDATE_STATS elem=%u pid=%u oom=%u pr=%u",
+					    cur, m2, m3, g_fw_oom_cnt, g_fw_pr_cnt);
+				}
+			} else if (m0 == (103u | PVR_CMD_MAGIC_SHIFTED)) {
+				hakios_keep("mtk_gpu: FWCCB[%u] FL_GROW id=%u d1=%#x", cur, m2, m3);
 			} else {
 				hakios_keep("mtk_gpu: FWCCB[%u] cmd=%#x flags=%#x d0=%#x d1=%#x", cur, m0, m1, m2, m3);
 			}
@@ -1028,12 +1061,8 @@ mtk_pvr_kccb_send_async(const void *cmd88, uint32_t *slot_out)
 }
 
 bool
-mtk_pvr_kccb_send_and_wait(const void *cmd88, uint32_t *rtn_out, uint32_t timeout_ms)
+mtk_pvr_kccb_wait_slot(uint32_t slot, uint32_t *rtn_out, uint32_t timeout_ms)
 {
-	uint32_t slot = 0;
-	if (!mtk_pvr_kccb_send_async(cmd88, &slot)) {
-		return false;
-	}
 	uint64_t start_ns, now_ns;
 	clock_get_uptime(&start_ns);
 	uint64_t limit_abs;
@@ -1054,7 +1083,7 @@ mtk_pvr_kccb_send_and_wait(const void *cmd88, uint32_t *rtn_out, uint32_t timeou
 		}
 		if (spins < 24u) {
 			spins++;
-			delay(5);
+			delay(2);
 			continue;
 		}
 		clock_get_uptime(&now_ns);
@@ -1070,6 +1099,16 @@ mtk_pvr_kccb_send_and_wait(const void *cmd88, uint32_t *rtn_out, uint32_t timeou
 			delay(100);
 		}
 	}
+}
+
+bool
+mtk_pvr_kccb_send_and_wait(const void *cmd88, uint32_t *rtn_out, uint32_t timeout_ms)
+{
+	uint32_t slot = 0;
+	if (!mtk_pvr_kccb_send_async(cmd88, &slot)) {
+		return false;
+	}
+	return mtk_pvr_kccb_wait_slot(slot, rtn_out, timeout_ms);
 }
 
 bool
@@ -1094,6 +1133,31 @@ mtk_pvr_mmu_flush_if_dirty(void)
 		return true;
 	}
 	return mtk_pvr_mmu_flush();
+}
+
+bool
+mtk_pvr_slc_flush_inval(bool wait)
+{
+	if (!g_pvr_fw_started || g_pvr_slc_en == 0u) {
+		return true;
+	}
+	if (!wait && (g_pvr_slc_en != 1u || !g_pvr_slc_flush_ok)) {
+		return true;
+	}
+	uint32_t cmd[PVR_CCB_CMD_SIZE / 4u];
+	bzero(cmd, sizeof(cmd));
+	cmd[0] = PVR_KCCB_CMD_SLCFLUSHINVAL;
+	cmd[1] = 0u; /* kccb_flags */
+	/* struct rogue_fwif_slcflushinvaldata at +8:
+	 * +0 context_fw_addr=0, +4 inval=1, +8 dm_context=0, +16 address=0, +24 size=0 */
+	cmd[2] = 0u;
+	cmd[3] = 1u; /* inval = true (flush + invalidate whole 64 KB SLC) */
+	cmd[4] = 0u; /* dm_context = false */
+	if (wait) {
+		uint32_t rtn = 0;
+		return mtk_pvr_kccb_send_and_wait(cmd, &rtn, 200u);
+	}
+	return mtk_pvr_kccb_send_async(cmd, NULL);
 }
 
 /* ---- Stage 3A: Rogue 40-bit 16 KB 3-Level GPU MMU ---- */
@@ -1197,13 +1261,16 @@ mtk_pvr_vm_pc_pa(struct pvr_vm_ctx *vm)
 
 bool
 mtk_pvr_vm_map_pages(struct pvr_vm_ctx *vm, uint64_t gpu_va, const uint64_t *phys_pages,
-    uint32_t num_16k_pages, bool read_only, bool pm_fw_protect)
+    uint32_t num_16k_pages, bool read_only, bool pm_fw_protect, bool slc_bypass)
 {
 	if (vm == NULL || phys_pages == NULL || num_16k_pages == 0 || (gpu_va & 0x3FFFULL) != 0) {
 		return false;
 	}
 	uint32_t *pc = (uint32_t *)vm->pc_va;
-	uint64_t pte_flags = PVR_MMU_PT_VALID | PVR_MMU_PT_SLC_BYPASS;
+	uint64_t pte_flags = PVR_MMU_PT_VALID;
+	if (slc_bypass || g_pvr_slc_en == 0u) {
+		pte_flags |= PVR_MMU_PT_SLC_BYPASS;
+	}
 	if (read_only) {
 		pte_flags |= PVR_MMU_PT_RO;
 	}
@@ -1556,10 +1623,13 @@ pvr_stage2_boot_mips(uint64_t rgx_phys, uint32_t clk_hz)
 	wr64(g_rgx_base, ROGUE_CR_SOFT_RESET, ROGUE_SOFT_RESET_GARTEN);
 	(void)rd64(g_rgx_base, ROGUE_CR_SOFT_RESET);
 
-	/* SLC init + MT6765 SLC bypass quirk (keep PSG hazard bit 1, add BRN71242 LAZYWB_OVERRIDE bit 24). */
+	/* SLC init (keep PSG hazard bit 1, add BRN71242 LAZYWB_OVERRIDE bit 24).
+	 * GE8320 (22.87.104.18) has 64 KB SLC (512-bit line); keep graphics cached
+	 * while bypassing MMU/Host/FW unless pvr_slc=0 forces BYPASS_ALL. */
 	uint32_t slc_misc = (rd32(g_rgx_base, ROGUE_CR_SLC_CTRL_MISC) & (1u << 1)) | 0x01200001u;
 	wr32(g_rgx_base, ROGUE_CR_SLC_CTRL_MISC, slc_misc);
-	wr64(g_rgx_base, ROGUE_CR_SLC_CTRL_BYPASS, 1ULL);
+	wr64(g_rgx_base, ROGUE_CR_SLC_CTRL_BYPASS,
+	    g_pvr_slc_en != 0u ? PVR_SLC_BYPASS_MMU_FW_MASK : 1ULL);
 
 	/* MIPS wrapper init (pvr_mips_wrapper_init): regbank=0xCF800000, microMIPS boot ISA. */
 	wr32(g_rgx_base, ROGUE_CR_MIPS_WRAPPER_CONFIG, (0xCF800000u >> 16) | (1u << 16));
@@ -1584,9 +1654,16 @@ pvr_stage2_boot_mips(uint64_t rgx_phys, uint32_t clk_hz)
 	wr64(g_rgx_base, ROGUE_CR_MTS_GARTEN_WRAPPER_CFG, 0ULL);
 	wr32(g_rgx_base, ROGUE_CR_MIPS_DEBUG_CONFIG, 0u);
 
-	/* AXI-ACE Lite config (outer cache, matching rogue_axi_ace_list_init). */
-	uint64_t ace = (3ULL << 8) | (3ULL << 10) | (2ULL << 16) | (2ULL << 14) |
-	    (2ULL << 12) | (2ULL << 22) | (2ULL << 26) | (2ULL << 30);
+	/* AXI-ACE Lite config: MT6765 EMI/SMI bus is non-IO-coherent, so disable
+	 * coherent Read/Write/WriteLineUnique (bits 34..36) and mark non-snooping
+	 * (matches linux-mt6765-haretic axi_ace_mode=2) unless pvr_ace=0. */
+	uint64_t ace;
+	if (g_pvr_ace_noncoh != 0u) {
+		ace = (1ULL << 36) | (1ULL << 35) | (1ULL << 34) | (3ULL << 8) | (3ULL << 10);
+	} else {
+		ace = (3ULL << 8) | (3ULL << 10) | (2ULL << 16) | (2ULL << 14) |
+		    (2ULL << 12) | (2ULL << 22) | (2ULL << 26) | (2ULL << 30);
+	}
 	wr64(g_rgx_base, ROGUE_CR_AXI_ACE_LITE_CONFIG, ace);
 
 	/* Release MIPS processor from reset! */
@@ -1623,8 +1700,10 @@ pvr_stage2_boot_mips(uint64_t rgx_phys, uint32_t clk_hz)
 	FlushPoC_DcacheRegion(g_osinit.va, 128);
 	uint32_t ddk_ver = r32_off(g_osinit.va, 40u + 36u);
 	uint32_t ddk_bld = r32_off(g_osinit.va, 40u + 40u);
-	hakios_keep("mtk_gpu: MIPS FW BOOTED! started=%u stage=%#x ts=%u ddk=%u.%u (PT=%#llx wimg=%#x par=%#llx)",
-	    started, boot_stage, ts, ddk_ver, ddk_bld, (unsigned long long)g_mips_pt_pa,
+	hakios_keep("mtk_gpu: MIPS FW BOOTED! started=%u stage=%#x ts=%u ddk=%u.%u slc=%u(ctrl=%#llx) (PT=%#llx wimg=%#x par=%#llx)",
+	    started, boot_stage, ts, ddk_ver, ddk_bld, g_pvr_slc_en,
+	    (unsigned long long)rd64(g_rgx_base, ROGUE_CR_SLC_CTRL_BYPASS),
+	    (unsigned long long)g_mips_pt_pa,
 	    pmap_cache_attributes((ppnum_t)(g_mips_pt_pa >> PAGE_SHIFT)),
 	    (unsigned long long)mtk_pvr_va_par(pt_va));
 
@@ -1638,7 +1717,7 @@ pvr_stage2_boot_mips(uint64_t rgx_phys, uint32_t clk_hz)
 	    kmem_alloc(kernel_map, &test_page_va, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 	    VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
 		uint64_t test_pa = kvtophys(test_page_va);
-		mmu_ok = mtk_pvr_vm_map_pages(test_vm, 0x8000010000ULL, &test_pa, 1u, false, false) &&
+		mmu_ok = mtk_pvr_vm_map_pages(test_vm, 0x8000010000ULL, &test_pa, 1u, false, false, false) &&
 		    mtk_pvr_mmu_flush();
 		mtk_pvr_vm_unmap(test_vm, 0x8000010000ULL, PAGE_SIZE);
 		(void)mtk_pvr_mmu_flush();
@@ -1648,12 +1727,24 @@ pvr_stage2_boot_mips(uint64_t rgx_phys, uint32_t clk_hz)
 		mtk_pvr_vm_destroy(test_vm);
 	}
 
+	bool slc_fi_ok = false;
+	uint64_t slc_fi_us = 0;
+	if (mmu_ok && g_pvr_slc_en != 0u) {
+		uint64_t t0, t1, ns;
+		clock_get_uptime(&t0);
+		slc_fi_ok = mtk_pvr_slc_flush_inval(true);
+		clock_get_uptime(&t1);
+		absolutetime_to_nanoseconds(t1 - t0, &ns);
+		slc_fi_us = ns / 1000ULL;
+		g_pvr_slc_flush_ok = slc_fi_ok;
+	}
 	uint32_t irqs = mtk_pvr_irq_count();
 	if (mmu_ok) {
 		g_pvr_stage = 6;
 		g_pvr_ready = true;
-		hakios_keep("mtk_gpu: Stage 3A OK! 16K MMU + KCCB_CMD_MMUCACHE passed (cmds=%u irqs=%u masked=%u attached=%u)",
-		    g_pvr_kccb_ok, irqs, g_pvr_irq_masked, irq_attached ? 1u : 0u);
+		hakios_keep("mtk_gpu: Stage 3A OK! 16K MMU + KCCB_CMD_MMUCACHE passed (cmds=%u irqs=%u masked=%u attached=%u slc_fi=%d/%lluus)",
+		    g_pvr_kccb_ok, irqs, g_pvr_irq_masked, irq_attached ? 1u : 0u,
+		    slc_fi_ok ? 1 : 0, (unsigned long long)slc_fi_us);
 		HakiosPVRStart();
 		g_pvr_stage = 7;
 		return true;
@@ -1675,6 +1766,8 @@ mtk_gpu_init(void)
 	if (!PE_parse_boot_argn("mtk_gpu", &mode, sizeof(mode)) || mode == 0u || mode > 3u) {
 		return;
 	}
+	(void)PE_parse_boot_argn("pvr_slc", &g_pvr_slc_en, sizeof(g_pvr_slc_en));
+	(void)PE_parse_boot_argn("pvr_ace", &g_pvr_ace_noncoh, sizeof(g_pvr_ace_noncoh));
 	board = hakios_board();
 	if (board == NULL || strcmp(board->name, "dandelion") != 0 ||
 	    strcmp(board->soc, "mt6765") != 0 ||

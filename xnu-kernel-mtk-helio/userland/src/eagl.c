@@ -261,6 +261,11 @@ struct eagl {
 	unsigned image_count;
 	GLuint framebuffer;             /* the one bound */
 	GLuint colour;                  /* ... and the texture that is its colour attachment (0: none, or no texture) */
+	struct {
+		GLuint fbo;             /* 0 = empty, ~0u = tombstone */
+		GLuint colour;
+	} fbo_map[512];
+	unsigned fbo_tombstones;
 	GLuint reader;                  /* a framebuffer of ours, to read a texture back */
 	GLuint writer;                  /* ... and one to copy a frame into its surface with (blit_targets) */
 	GLuint program;                 /* the one in use, as CoreAnimation has it */
@@ -274,6 +279,15 @@ struct eagl {
 	GLint unclear_box[4];
 	GLfloat unclear_colour[4];
 	GLboolean unclear_boxed;
+	GLboolean scissor_enabled;      /* tracked client-side to avoid synchronous glIsEnabled/glGet* on every glClear/vblur */
+	bool scissor_box_known;
+	GLint scissor_box[4];
+	GLboolean blend_enabled;
+	bool viewport_known;
+	GLint viewport[4];
+	GLfloat clear_colour[4];
+	unsigned last_finished_frame;
+	uint32_t tex_touch_frame[GROUP_TEXTURES];
 	struct group_texture *groups;   /* CoreAnimation's textures: which are groups with a vibrant layer in them (group_draw_begin()) */
 	GLuint group_cover, group_over, group_flat;     /* ... and our programs for them */
 	bool group_failed;
@@ -355,7 +369,10 @@ static struct eagl *contexts[8];
 static uint32_t slot_calls[SLOTS];
 static uint64_t frame_slot_us[SLOTS];
 static uint32_t frame_slot_cnt[SLOTS];
-static uint64_t slot_began_us;
+static uint32_t slot_dcalls[SLOTS];
+static uint64_t slot_dus[SLOTS];
+static uint64_t slot_dmax[SLOTS];
+static __thread uint64_t slot_t0;
 static int check_errors = 1;            /* ask the library for an error after every call (the first frames) */
 static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
 /*
@@ -377,7 +394,7 @@ static int blit_targets = 1;
  * here in any case; glwait=0: nowhere, to see what the waiting costs (and frames half drawn).
  */
 static int wait_for_frames = 1;
-static int sync_frames = 1;             /* boot-arg glsync=0 (a test): a frame's end does not push what Mesa holds back (frame_end()) */
+static int sync_frames = 0;             /* boot-arg glsync=1: extra glFenceSync+glClientWaitSync(0) in frame_end() (freedreno workaround; Zink flushes synchronously in glFlush) */
 /*
  * EXT_shader_framebuffer_fetch -- a fragment shader reads the pixel it is about to write -- is
  * what CoreAnimation draws a number of things with where the library offers it: the shadows
@@ -396,6 +413,12 @@ static int fetch_offered = 1;
 #define GL_SCISSOR_TEST                 0x0c11
 #define GL_SCISSOR_BOX                  0x0c10
 #define GL_COLOR_CLEAR_VALUE            0x0c22
+#ifndef GL_BLEND
+#define GL_BLEND                        0x0be2
+#endif
+#ifndef GL_TEXTURE
+#define GL_TEXTURE                      0x1702
+#endif
 
 static const char *eagl_slot_name(unsigned offset);
 static void census_report(void);
@@ -448,9 +471,10 @@ eagl_enter(struct eagl *e, unsigned offset)
 		}
 	}
 	slot_calls[offset / 8]++;
+	slot_dcalls[offset / 8]++;
 	e->calls++;
 	if (call_timing && enter_depth == 1) {
-		slot_began_us = now_us();
+		slot_t0 = now_us();
 	}
 	if (slow_calls_us != 0) {
 		call_began_us = now_us();
@@ -479,8 +503,14 @@ eagl_leave(struct eagl *e, unsigned offset)
 		}
 	}
 	if (call_timing && enter_depth == 1) {
-		frame_slot_us[offset / 8] += now_us() - slot_began_us;
-		frame_slot_cnt[offset / 8]++;
+		uint64_t dt = now_us() - slot_t0;
+		unsigned si = offset / 8;
+		frame_slot_us[si] += dt;
+		frame_slot_cnt[si]++;
+		slot_dus[si] += dt;
+		if (dt > slot_dmax[si]) {
+			slot_dmax[si] = dt;
+		}
 	}
 	if (--enter_depth == 0) {
 		uint64_t t0 = 0;
@@ -596,8 +626,21 @@ summary(struct eagl *e)
 		    formats[i].format, formats[i].type, formats[i].count, formats[i].widest, formats[i].tallest);
 	}
 	for (unsigned offset = 8; offset < SLOTS * 8; offset += 8) {
-		if (slot_calls[offset / 8]) {
-			say("hakios-gl:   %-28s %u\n", eagl_slot_name(offset), slot_calls[offset / 8]);
+		unsigned si = offset / 8;
+		if (call_timing) {
+			if (slot_dcalls[si] && (slot_dus[si] >= 2000 || slot_dmax[si] >= 500)) {
+				say("hakios-gl:   %-28s n=%-6u tot=%llu.%01llums avg=%lluus max=%lluus\n",
+				    eagl_slot_name(offset), slot_dcalls[si],
+				    (unsigned long long)(slot_dus[si] / 1000),
+				    (unsigned long long)((slot_dus[si] % 1000) / 100),
+				    (unsigned long long)(slot_dus[si] / slot_dcalls[si]),
+				    (unsigned long long)slot_dmax[si]);
+			}
+			slot_dcalls[si] = 0;
+			slot_dus[si] = 0;
+			slot_dmax[si] = 0;
+		} else if (slot_calls[si]) {
+			say("hakios-gl:   %-28s %u\n", eagl_slot_name(offset), slot_calls[si]);
 		}
 	}
 }
@@ -1315,6 +1358,18 @@ drawing(struct eagl *e)
 	struct image *image;
 
 	frame_begin(e);
+	{
+		uint32_t cur_f = e->frames + 1u;
+		if (e->colour != 0 && e->colour < GROUP_TEXTURES) {
+			e->tex_touch_frame[e->colour] = cur_f;
+		}
+		if (e->bound[0] != 0 && e->bound[0] < GROUP_TEXTURES) {
+			e->tex_touch_frame[e->bound[0]] = cur_f;
+		}
+		if (e->bound[1] != 0 && e->bound[1] < GROUP_TEXTURES) {
+			e->tex_touch_frame[e->bound[1]] = cur_f;
+		}
+	}
 	if (e->framebuffer != 0 && e->colour != 0 && (image = image_of(e, e->colour)) != NULL && image->target) {
 		image->drawn = image->painted = true;
 		if (frame_lines && image->width >= 1000 && image->height >= 2000) {
@@ -1346,6 +1401,9 @@ my_glBindTexture(void *context, GLenum target, GLuint texture)
 	if (target == GL_TEXTURE_2D && e->unit < 8) {
 		e->bound[e->unit] = texture;
 	}
+	if (texture != 0 && texture < GROUP_TEXTURES) {
+		e->tex_touch_frame[texture] = e->frames + 1u;
+	}
 	if (texture != 0 && e->image_count != 0 && (image = image_of(e, texture)) != NULL && !image->shared &&
 	    (!image->target ? IOSurfaceGetSeed(image->surface) != image->seed || surface_changed(e, image) :
 	    image->wrapped && !image->painted && surface_changed(e, image))) {
@@ -1376,13 +1434,94 @@ my_glClear(void *context, GLbitfield mask)
 	if (e->colour != 0) {
 		/* what is about to be cleared may be what the next draw reads: see reads_what_it_writes() */
 		e->unclear = mask;
-		e->unclear_boxed = glIsEnabled(GL_SCISSOR_TEST);
-		glGetIntegerv(GL_SCISSOR_BOX, e->unclear_box);
-		glGetFloatv(GL_COLOR_CLEAR_VALUE, e->unclear_colour);
+		e->unclear_boxed = e->scissor_enabled;
+		if (!e->scissor_box_known) {
+			glGetIntegerv(GL_SCISSOR_BOX, e->scissor_box);
+			e->scissor_box_known = true;
+		}
+		memcpy(e->unclear_box, e->scissor_box, sizeof(e->unclear_box));
+		memcpy(e->unclear_colour, e->clear_colour, sizeof(e->unclear_colour));
 	} else {
 		glClear(mask);
 	}
 	EAGL_LEAVE(e, 0x58);
+}
+
+static void
+my_glEnable(void *context, GLenum cap)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x248);
+	if (cap == GL_SCISSOR_TEST) {
+		e->scissor_enabled = 1;
+	} else if (cap == GL_BLEND) {
+		e->blend_enabled = 1;
+	}
+	glEnable(cap);
+	EAGL_LEAVE(e, 0x248);
+}
+
+static void
+my_glDisable(void *context, GLenum cap)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x200);
+	if (cap == GL_SCISSOR_TEST) {
+		e->scissor_enabled = 0;
+	} else if (cap == GL_BLEND) {
+		e->blend_enabled = 0;
+	}
+	glDisable(cap);
+	EAGL_LEAVE(e, 0x200);
+}
+
+static void
+my_glViewport(void *context, GLint x, GLint y, GLsizei width, GLsizei height)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0xa80);
+	if (eagl_tracing) {
+		eagl_trace("glViewport(%d, %d, %d, %d)\n", x, y, width, height);
+	}
+	e->viewport[0] = x;
+	e->viewport[1] = y;
+	e->viewport[2] = width;
+	e->viewport[3] = height;
+	e->viewport_known = true;
+	glViewport(x, y, width, height);
+	EAGL_LEAVE(e, 0xa80);
+}
+
+static void
+my_glScissor(void *context, GLint x, GLint y, GLsizei width, GLsizei height)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x7e0);
+	e->scissor_box[0] = x;
+	e->scissor_box[1] = y;
+	e->scissor_box[2] = width;
+	e->scissor_box[3] = height;
+	e->scissor_box_known = true;
+	glScissor(x, y, width, height);
+	EAGL_LEAVE(e, 0x7e0);
+}
+
+static void
+my_glClearColor(void *context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x68);
+	e->clear_colour[0] = red;
+	e->clear_colour[1] = green;
+	e->clear_colour[2] = blue;
+	e->clear_colour[3] = alpha;
+	glClearColor(red, green, blue, alpha);
+	EAGL_LEAVE(e, 0x68);
 }
 
 /* While calls are written down: what a draw has left in the middle of what it drew into, and near its top. */
@@ -2264,10 +2403,18 @@ vblur_level(struct eagl *e, int from)
 		chain->level_height[to] = h;
 	}
 	source = from == 0 ? picture : chain->level[from];
-	glGetIntegerv(GL_VIEWPORT, view);
-	glGetIntegerv(GL_SCISSOR_BOX, box);
-	scissored = glIsEnabled(GL_SCISSOR_TEST);
-	blended = glIsEnabled(GL_BLEND);
+	if (!e->viewport_known) {
+		glGetIntegerv(GL_VIEWPORT, e->viewport);
+		e->viewport_known = true;
+	}
+	if (!e->scissor_box_known) {
+		glGetIntegerv(GL_SCISSOR_BOX, e->scissor_box);
+		e->scissor_box_known = true;
+	}
+	memcpy(view, e->viewport, sizeof(view));
+	memcpy(box, e->scissor_box, sizeof(box));
+	scissored = e->scissor_enabled;
+	blended = e->blend_enabled;
 	glBindFramebuffer(GL_FRAMEBUFFER, chain->framebuffer[to]);
 	glViewport(0, 0, chain->level_width[to], chain->level_height[to]);
 	glDisable(GL_SCISSOR_TEST);
@@ -2299,24 +2446,37 @@ reads_what_it_writes(struct eagl *e)
 static void
 clear_now(struct eagl *e)
 {
-	GLint box[4] = { 0, 0, 0, 0 };
-	GLfloat colour[4] = { 0, 0, 0, 0 };
-	GLboolean boxed;
-
 	if (e->unclear == 0) {
 		return;
 	}
-	boxed = glIsEnabled(GL_SCISSOR_TEST);
-	glGetIntegerv(GL_SCISSOR_BOX, box);
-	glGetFloatv(GL_COLOR_CLEAR_VALUE, colour);
-	(e->unclear_boxed ? glEnable : glDisable)(GL_SCISSOR_TEST);
-	glScissor(e->unclear_box[0], e->unclear_box[1], e->unclear_box[2], e->unclear_box[3]);
-	glClearColor(e->unclear_colour[0], e->unclear_colour[1], e->unclear_colour[2], e->unclear_colour[3]);
+	bool same_box = e->scissor_enabled == e->unclear_boxed &&
+	    (!e->unclear_boxed || memcmp(e->scissor_box, e->unclear_box, sizeof(e->unclear_box)) == 0);
+	bool same_col = memcmp(e->clear_colour, e->unclear_colour, sizeof(e->unclear_colour)) == 0;
+	if (same_box && same_col) {
+		glClear(e->unclear);
+		e->unclear = 0;
+		return;
+	}
+	if (!same_box) {
+		(e->unclear_boxed ? glEnable : glDisable)(GL_SCISSOR_TEST);
+		if (e->unclear_boxed) {
+			glScissor(e->unclear_box[0], e->unclear_box[1], e->unclear_box[2], e->unclear_box[3]);
+		}
+	}
+	if (!same_col) {
+		glClearColor(e->unclear_colour[0], e->unclear_colour[1], e->unclear_colour[2], e->unclear_colour[3]);
+	}
 	glClear(e->unclear);
 	e->unclear = 0;
-	(boxed ? glEnable : glDisable)(GL_SCISSOR_TEST);
-	glScissor(box[0], box[1], box[2], box[3]);
-	glClearColor(colour[0], colour[1], colour[2], colour[3]);
+	if (!same_box) {
+		(e->scissor_enabled ? glEnable : glDisable)(GL_SCISSOR_TEST);
+		if (e->scissor_box_known) {
+			glScissor(e->scissor_box[0], e->scissor_box[1], e->scissor_box[2], e->scissor_box[3]);
+		}
+	}
+	if (!same_col) {
+		glClearColor(e->clear_colour[0], e->clear_colour[1], e->clear_colour[2], e->clear_colour[3]);
+	}
 }
 
 /* One of our programs, made: CoreAnimation's own vertex arrays go in at the places it has them. */
@@ -2762,10 +2922,18 @@ group_flatten(struct eagl *e, GLuint texture, struct group_texture *g)
 	for (int i = 0; i < 3; i++) {
 		flat[i] = clamp01(g->colours[16 + i] * alpha);
 	}
-	glGetIntegerv(GL_VIEWPORT, view);
-	glGetIntegerv(GL_SCISSOR_BOX, box);
-	scissored = glIsEnabled(GL_SCISSOR_TEST);
-	blending = glIsEnabled(GL_BLEND);
+	if (!e->viewport_known) {
+		glGetIntegerv(GL_VIEWPORT, e->viewport);
+		e->viewport_known = true;
+	}
+	if (!e->scissor_box_known) {
+		glGetIntegerv(GL_SCISSOR_BOX, e->scissor_box);
+		e->scissor_box_known = true;
+	}
+	memcpy(view, e->viewport, sizeof(view));
+	memcpy(box, e->scissor_box, sizeof(box));
+	scissored = e->scissor_enabled;
+	blending = e->blend_enabled;
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
@@ -3340,7 +3508,22 @@ my_glFinish(void *context)
 	clear_now(e);
 	glFinish();
 	frame_end(e, true);
+	e->last_finished_frame = e->frames;
 	EAGL_LEAVE(e, 0x2d0);
+}
+
+static GLenum
+my_glGetError(void *context)
+{
+	struct eagl *e = context;
+	GLenum r = 0;
+
+	EAGL_ENTER(e, 0x338);
+	if (check_errors) {
+		r = glGetError();
+	}
+	EAGL_LEAVE(e, 0x338);
+	return r;
 }
 
 static void
@@ -3367,13 +3550,31 @@ static void
 my_glFinishObjectAPPLE(void *context, GLenum object, GLint name)
 {
 	struct eagl *e = context;
+	uint64_t t0 = 0;
 
-	(void)object;
-	(void)name;
 	EAGL_ENTER(e, 0xeb8);
+	if (call_timing) {
+		t0 = now_us();
+	}
+	if (object == GL_TEXTURE && name > 0 && name < GROUP_TEXTURES &&
+	    e->tex_touch_frame[name] <= e->last_finished_frame) {
+		EAGL_LEAVE(e, 0xeb8);
+		return;
+	}
 	clear_now(e);
 	glFinish();
 	frame_end(e, true);
+	e->last_finished_frame = e->frames;
+	if (object == GL_TEXTURE && name > 0 && name < GROUP_TEXTURES) {
+		e->tex_touch_frame[name] = 0;
+	}
+	if (call_timing) {
+		static unsigned fo_said;
+		if (fo_said++ < 30) {
+			say("hakios-gl: finishObject(obj=%#x name=%d) %llu us (frame %u)\n",
+			    (unsigned)object, (int)name, (unsigned long long)(now_us() - t0), e->frames);
+		}
+	}
 	EAGL_LEAVE(e, 0xeb8);
 }
 
@@ -3388,8 +3589,16 @@ my_glDeleteTextures(void *context, GLsizei n, const GLuint *textures)
 		image_forget(e, textures[i]);
 		vblur_forget(e, textures[i]);
 		group_forget(e, textures[i]);
+		if (textures[i] < GROUP_TEXTURES) {
+			e->tex_touch_frame[textures[i]] = 0;
+		}
 		if (textures[i] == e->colour) {
 			e->colour = 0;          /* (a texture that is deleted leaves the framebuffer bound) */
+		}
+		for (unsigned fi = 0; fi < 512; fi++) {
+			if (e->fbo_map[fi].fbo != 0 && e->fbo_map[fi].fbo != ~0u && e->fbo_map[fi].colour == textures[i]) {
+				e->fbo_map[fi].colour = 0;
+			}
 		}
 	}
 	glDeleteTextures(n, textures);
@@ -3660,6 +3869,118 @@ my_glCompressedTexImage2D(void *context, GLenum target, GLint level, GLenum inte
 }
 
 static void
+fbo_map_rehash(struct eagl *e)
+{
+	GLuint old_fbo[512], old_col[512];
+	unsigned n = 0;
+
+	for (unsigned i = 0; i < 512; i++) {
+		if (e->fbo_map[i].fbo != 0 && e->fbo_map[i].fbo != ~0u) {
+			old_fbo[n] = e->fbo_map[i].fbo;
+			old_col[n] = e->fbo_map[i].colour;
+			n++;
+		}
+		e->fbo_map[i].fbo = 0;
+		e->fbo_map[i].colour = 0;
+	}
+	e->fbo_tombstones = 0;
+	for (unsigned k = 0; k < n; k++) {
+		unsigned h = (old_fbo[k] * 2654435761u) & 511u;
+		for (unsigned p = 0; p < 512; p++) {
+			unsigned idx = (h + p) & 511u;
+			if (e->fbo_map[idx].fbo == 0) {
+				e->fbo_map[idx].fbo = old_fbo[k];
+				e->fbo_map[idx].colour = old_col[k];
+				break;
+			}
+		}
+	}
+}
+
+static void
+fbo_map_set(struct eagl *e, GLuint fbo, GLuint colour)
+{
+	if (fbo == 0 || fbo == ~0u) {
+		return;
+	}
+	if (e->fbo_tombstones >= 192) {
+		fbo_map_rehash(e);
+	}
+	unsigned h = (fbo * 2654435761u) & 511u;
+	int first_tomb = -1;
+	for (unsigned p = 0; p < 512; p++) {
+		unsigned idx = (h + p) & 511u;
+		GLuint cur = e->fbo_map[idx].fbo;
+		if (cur == fbo) {
+			e->fbo_map[idx].colour = colour;
+			return;
+		}
+		if (cur == ~0u && first_tomb < 0) {
+			first_tomb = (int)idx;
+		} else if (cur == 0) {
+			unsigned dst = first_tomb >= 0 ? (unsigned)first_tomb : idx;
+			if (first_tomb >= 0 && e->fbo_tombstones > 0) {
+				e->fbo_tombstones--;
+			}
+			e->fbo_map[dst].fbo = fbo;
+			e->fbo_map[dst].colour = colour;
+			return;
+		}
+	}
+	if (first_tomb >= 0) {
+		if (e->fbo_tombstones > 0) {
+			e->fbo_tombstones--;
+		}
+		e->fbo_map[first_tomb].fbo = fbo;
+		e->fbo_map[first_tomb].colour = colour;
+	}
+}
+
+static bool
+fbo_map_get(struct eagl *e, GLuint fbo, GLuint *colour_out)
+{
+	if (fbo == 0 || fbo == ~0u) {
+		*colour_out = 0;
+		return true;
+	}
+	unsigned h = (fbo * 2654435761u) & 511u;
+	for (unsigned p = 0; p < 512; p++) {
+		unsigned idx = (h + p) & 511u;
+		GLuint cur = e->fbo_map[idx].fbo;
+		if (cur == fbo) {
+			*colour_out = e->fbo_map[idx].colour;
+			return true;
+		}
+		if (cur == 0) {
+			return false;
+		}
+	}
+	return false;
+}
+
+static void
+fbo_map_del(struct eagl *e, GLuint fbo)
+{
+	if (fbo == 0 || fbo == ~0u) {
+		return;
+	}
+	unsigned h = (fbo * 2654435761u) & 511u;
+	for (unsigned p = 0; p < 512; p++) {
+		unsigned idx = (h + p) & 511u;
+		GLuint cur = e->fbo_map[idx].fbo;
+		if (cur == fbo) {
+			e->fbo_map[idx].fbo = ~0u;
+			e->fbo_map[idx].colour = 0;
+			e->fbo_tombstones++;
+			return;
+		}
+		if (cur == 0) {
+			return;
+		}
+	}
+}
+
+static void
 my_glBindFramebuffer(void *context, GLenum target, GLuint framebuffer)
 {
 	struct eagl *e = context;
@@ -3674,15 +3995,9 @@ my_glBindFramebuffer(void *context, GLenum target, GLuint framebuffer)
 		EAGL_LEAVE(e, 0x1508);
 		return;                 /* (not what is drawn into) */
 	}
-	/*
-	 * What is drawn into from here on is asked of the library, not kept by the framebuffer's
-	 * name: CoreAnimation makes a framebuffer for every frame and the names do not come back,
-	 * so there is no end of them (a table of 4096 was past its end six minutes into a tour,
-	 * and from then on no frame was known to have been drawn into anything, or waited for).
-	 */
 	e->framebuffer = framebuffer;
 	e->colour = 0;
-	if (framebuffer != 0) {
+	if (framebuffer != 0 && !fbo_map_get(e, framebuffer, &e->colour)) {
 		GLint kind = 0, name = 0;
 
 		glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -3692,6 +4007,7 @@ my_glBindFramebuffer(void *context, GLenum target, GLuint framebuffer)
 			    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
 			e->colour = (GLuint)name;
 		}
+		fbo_map_set(e, framebuffer, e->colour);
 	}
 	EAGL_LEAVE(e, 0x1508);
 }
@@ -3705,6 +4021,10 @@ my_glFramebufferTexture2D(void *context, GLenum target, GLenum attachment, GLenu
 	clear_now(e);
 	if (attachment == GL_COLOR_ATTACHMENT0 && target != GL_READ_FRAMEBUFFER) {
 		e->colour = texture;
+		fbo_map_set(e, e->framebuffer, texture);
+	}
+	if (texture != 0 && texture < GROUP_TEXTURES) {
+		e->tex_touch_frame[texture] = e->frames + 1u;
 	}
 	if (eagl_tracing) {
 		eagl_trace("glFramebufferTexture2D(%#x, %#x, %#x, %u, %d)\n", target, attachment, to, texture, level);
@@ -3721,6 +4041,7 @@ my_glDeleteFramebuffers(void *context, GLsizei n, const GLuint *framebuffers)
 	EAGL_ENTER(e, 0x1510);
 	clear_now(e);
 	for (GLsizei i = 0; i < n; i++) {
+		fbo_map_del(e, framebuffers[i]);
 		if (framebuffers[i] == e->framebuffer) {
 			e->framebuffer = e->colour = 0;
 		}
@@ -4331,7 +4652,7 @@ install(void)
 		}
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
-		sync_frames = strstr(arguments, "glsync=0") == NULL;
+		sync_frames = strstr(arguments, "glsync=1") != NULL;
 		if (strstr(arguments, "glwait=0") != NULL || (strstr(arguments, "glwait=1") == NULL && display_waits())) {
 			wait_for_frames = 0;
 		}

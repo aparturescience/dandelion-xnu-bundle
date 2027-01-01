@@ -681,7 +681,79 @@ pvr_send_cleanup(uint32_t cleanup_type, uint32_t fw_addr)
 	}
 }
 
+static void
+pvr_send_cleanup_pair(uint32_t cleanup_type, uint32_t fw_a, uint32_t fw_b)
+{
+	if (!mtk_pvr_ready()) {
+		return;
+	}
+	if (fw_a == 0 || fw_b == 0) {
+		pvr_send_cleanup(cleanup_type, fw_a);
+		pvr_send_cleanup(cleanup_type, fw_b);
+		return;
+	}
+	uint32_t cmd_a[PVR_CCB_CMD_SIZE / 4u], cmd_b[PVR_CCB_CMD_SIZE / 4u];
+	bzero(cmd_a, sizeof(cmd_a));
+	bzero(cmd_b, sizeof(cmd_b));
+	cmd_a[0] = PVR_KCCB_CMD_CLEANUP;
+	cmd_a[2] = cleanup_type;
+	cmd_a[3] = fw_a;
+	cmd_b[0] = PVR_KCCB_CMD_CLEANUP;
+	cmd_b[2] = cleanup_type;
+	cmd_b[3] = fw_b;
+
+	uint32_t sa = 0, sb = 0, ra = 0, rb = 0;
+	bool sent_a = mtk_pvr_kccb_send_async(cmd_a, &sa);
+	bool sent_b = mtk_pvr_kccb_send_async(cmd_b, &sb);
+	bool ok_a = sent_a && mtk_pvr_kccb_wait_slot(sa, &ra, 200u) && (ra & 2u) == 0;
+	bool ok_b = sent_b && mtk_pvr_kccb_wait_slot(sb, &rb, 200u) && (rb & 2u) == 0;
+	if (!ok_a) {
+		pvr_send_cleanup(cleanup_type, fw_a);
+	}
+	if (!ok_b) {
+		pvr_send_cleanup(cleanup_type, fw_b);
+	}
+}
+
 /* ---- CCCB ring helpers ---- */
+
+static bool
+pvr_cccb_wait_space(struct pvr_queue_slot *q, uint32_t needed)
+{
+	struct rogue_fwif_cccb_ctl *ctl = (struct rogue_fwif_cccb_ctl *)q->cccb_ctl.va;
+	if (ctl == NULL || needed >= PVR_CCCB_SIZE) {
+		return false;
+	}
+	uint32_t mask = PVR_CCCB_SIZE - 1u;
+	uint64_t start = 0, limit = 0;
+	uint32_t spins = 0;
+	for (;;) {
+		__asm__ volatile("dmb ld" ::: "memory");
+		uint32_t r = ctl->read_offset & mask;
+		uint32_t w = q->woff & mask;
+		uint32_t avail = (r - w - 1u) & mask;
+		if (avail >= needed) {
+			return true;
+		}
+		if (spins == 0) {
+			clock_get_uptime(&start);
+			nanoseconds_to_absolutetime(5000ULL * NSEC_PER_MSEC, &limit);
+		}
+		if (spins < 24u) {
+			spins++;
+			delay(2);
+			continue;
+		}
+		uint64_t now;
+		clock_get_uptime(&now);
+		if (now - start >= limit) {
+			hakios_keep("HakiosPVR: CCCB space timeout w=%u r=%u need=%u", w, r, needed);
+			return false;
+		}
+		uint32_t irqs = mtk_pvr_irq_count();
+		mtk_pvr_wait_irq_since(irqs, 1u);
+	}
+}
 
 static bool
 pvr_cccb_write(struct pvr_queue_slot *q, uint32_t cmd_type, const void *data, uint32_t data_sz,
@@ -693,6 +765,10 @@ pvr_cccb_write(struct pvr_queue_slot *q, uint32_t cmd_type, const void *data, ui
 	uint32_t rem = PVR_CCCB_SIZE - q->woff;
 
 	if (total + pad_sz > PVR_CCCB_SIZE) {
+		return false;
+	}
+	uint32_t need = (rem < total + pad_sz) ? (rem + total) : total;
+	if (!pvr_cccb_wait_space(q, need)) {
 		return false;
 	}
 	if (rem < total + pad_sz) {
@@ -912,11 +988,11 @@ HakiosPVRStart(void)
 
 /* ---- IOUserClient ---- */
 
-#define PVR_BO_POOL_MAX     512u
-#define PVR_BO_POOL_MAX_SZ  (32ULL << 20)
-#define PVR_BO_POOL_LIMIT   (112ULL << 20)
-#define PVR_HWRT_POOL_MAX   64u
-#define PVR_FL_POOL_MAX     64u
+#define PVR_BO_POOL_MAX     192u
+#define PVR_BO_POOL_MAX_SZ  (8ULL << 20)
+#define PVR_BO_POOL_LIMIT   (48ULL << 20)
+#define PVR_HWRT_POOL_MAX   48u
+#define PVR_FL_POOL_MAX     48u
 
 struct pvr_hwrt_pool_ent {
 	struct pvr_fw_obj common_fw;
@@ -1177,9 +1253,7 @@ HakiosPVRUserClient::destroyHwrtSlot(struct pvr_hwrt_slot *hw)
 			hw->last_fq[i]->done_seq = *(volatile uint32_t *)hw->last_fq[i]->timeline_ufo.va;
 		}
 	}
-	for (int i = 1; i >= 0; i--) {
-		pvr_send_cleanup(PVR_CLEANUP_HWRTDATA, hw->rt_fw[i].fw_addr);
-	}
+	pvr_send_cleanup_pair(PVR_CLEANUP_HWRTDATA, hw->rt_fw[1].fw_addr, hw->rt_fw[0].fw_addr);
 	if (hw->layers == 1u &&
 	    hw->common_fw.va != 0 && hw->rt_fw[0].va != 0 && hw->rt_fw[1].va != 0 &&
 	    hw->raa_fw[0].va == 0 && hw->raa_fw[1].va == 0 &&
@@ -1558,10 +1632,12 @@ HakiosPVRUserClient::handleCreateBO(struct drm_pvr_ioctl_create_bo_args *args)
 			slot->evicting = false;
 			slot->lru = 0;
 			gBoHit++;
-			uint64_t tz0 = pvr_now_us();
-			void *v = mem ? mem->getBytesNoCopy() : NULL;
-			if (v != NULL) bzero(v, (size_t)size);
-			gBoZeroUs += (pvr_now_us() - tz0);
+			if ((args->flags & (DRM_PVR_BO_BYPASS_DEVICE_CACHE | DRM_PVR_BO_PM_FW_PROTECT)) != 0) {
+				uint64_t tz0 = pvr_now_us();
+				void *v = mem ? mem->getBytesNoCopy() : NULL;
+				if (v != NULL) bzero(v, (size_t)size);
+				gBoZeroUs += (pvr_now_us() - tz0);
+			}
 		}
 	}
 	if (mem == NULL) {
@@ -1634,8 +1710,9 @@ HakiosPVRUserClient::handleVmMap(struct drm_pvr_ioctl_vm_map_args *args)
 	}
 	if (ok) {
 		bool pm_prot = (bo->flags & DRM_PVR_BO_PM_FW_PROTECT) != 0;
+		bool slc_bypass = (bo->flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE) != 0 || bo->surface != NULL;
 		uint64_t tm0 = pvr_now_us();
-		ok = mtk_pvr_vm_map_pages(vs->vm, args->device_addr, phys, npages, false, pm_prot);
+		ok = mtk_pvr_vm_map_pages(vs->vm, args->device_addr, phys, npages, false, pm_prot, slc_bypass);
 		gStatMapCnt++;
 		gStatMapUs += (pvr_now_us() - tm0);
 	}
@@ -1778,8 +1855,18 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 	}
 	struct pvr_freelist_slot *fl = &fFreeLists[slot_idx - 1u];
 
-	/* Allocate physical backing memory for initial_num_pages * 4 KB PM pages (or reuse pooled) */
-	uint64_t pm_bytes = round_page_64((uint64_t)args->initial_num_pages * PVR_PM_PAGE_SIZE);
+	/* Global freelist safety floor: Mesa defaults to 2 MB (512 pages) expecting
+	 * dynamic FWCCB_CMD_FREELIST_GROW, which causes repeated SPM parameter-buffer
+	 * OOM partial renders (~120 ms GPU stalls) under heavy UI load.  Give any
+	 * large growable freelist (max >= 4096 pages, i.e. the single global FL per
+	 * device) 16 MB (4096 pages) upfront; tiny per-HWRT local freelists are untouched. */
+	uint32_t init_pages = args->initial_num_pages;
+	if (args->max_num_pages >= 4096u && init_pages < 4096u) {
+		init_pages = 4096u;
+	}
+
+	/* Allocate physical backing memory for init_pages * 4 KB PM pages (or reuse pooled) */
+	uint64_t pm_bytes = round_page_64((uint64_t)init_pages * PVR_PM_PAGE_SIZE);
 	IOBufferMemoryDescriptor *pm_mem = NULL;
 	bool fl_from_pool = false;
 	for (uint32_t pi = 0; pi < fFlPoolCnt; pi++) {
@@ -1803,7 +1890,7 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 		}
 	}
 
-	/* Fill page_list entries (4 KB physical PFNs) into fl_bo starting at (max_pages - initial_num_pages) */
+	/* Fill page_list entries (4 KB physical PFNs) into fl_bo starting at (max_pages - init_pages) */
 	IOBufferMemoryDescriptor *fl_buf = OSDynamicCast(IOBufferMemoryDescriptor, fl_bo->memory);
 	if (fl_buf == NULL) {
 		mtk_pvr_fw_free_obj(&fl->fw_obj);
@@ -1811,19 +1898,19 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 		return kIOReturnBadArgument;
 	}
 	uint32_t *page_list = (uint32_t *)((uint8_t *)fl_buf->getBytesNoCopy() + bo_off);
-	uint32_t start_page = args->max_num_pages - args->initial_num_pages;
+	uint32_t start_page = args->max_num_pages - init_pages;
 	uint32_t entry_off = ((start_page * 4u) & ~(PVR_FREELIST_ALIGN_BYTES - 1u)) / 4u;
 	uint32_t written = 0, pfn0 = 0, pfn_last = 0, bad_pfn = 0;
 	IOByteCount fl_len = 0;
 	uint64_t fl_pa0 = (uint64_t)fl_buf->getPhysicalSegment(bo_off, &fl_len, kIOMemoryMapperNone);
-	for (uint64_t off = 0; off < pm_bytes && written < args->initial_num_pages; off += PAGE_SIZE) {
+	for (uint64_t off = 0; off < pm_bytes && written < init_pages; off += PAGE_SIZE) {
 		IOByteCount len = 0;
 		addr64_t pa = pm_mem->getPhysicalSegment(off, &len, kIOMemoryMapperNone);
 		uint32_t pfn = (uint32_t)(pa >> PVR_PM_PAGE_SHIFT);
 		if (pa == 0 || len < PAGE_SIZE || pfn < 0x40000u || pfn >= 0xC0000u) {
 			bad_pfn++;
 		}
-		for (uint32_t sub = 0; sub < (PAGE_SIZE / PVR_PM_PAGE_SIZE) && written < args->initial_num_pages; sub++) {
+		for (uint32_t sub = 0; sub < (PAGE_SIZE / PVR_PM_PAGE_SIZE) && written < init_pages; sub++) {
 			uint32_t v = pfn + sub;
 			if (written == 0) pfn0 = v;
 			pfn_last = v;
@@ -1841,7 +1928,7 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 	}
 
 	/* Calculate ready_pages (matching pvr_free_list.c) */
-	uint32_t ready = (args->initial_num_pages * args->grow_threshold) / 100u;
+	uint32_t ready = (init_pages * args->grow_threshold) / 100u;
 	if (ready > args->grow_num_pages) {
 		ready = args->grow_num_pages;
 	}
@@ -1849,11 +1936,11 @@ HakiosPVRUserClient::handleCreateFreeList(struct drm_pvr_ioctl_create_free_list_
 
 	fl->used = true;
 	fl->fw_id = gNextFwId++;
-	fl->initial_pages = args->initial_num_pages;
+	fl->initial_pages = init_pages;
 	fl->max_pages = args->max_num_pages;
 	fl->grow_pages = args->grow_num_pages;
 	fl->grow_threshold = args->grow_threshold;
-	fl->current_pages = args->initial_num_pages - ready;
+	fl->current_pages = init_pages - ready;
 	fl->ready_pages = ready;
 	fl->fl_bo_handle = fl_bo_handle;
 	fl->entry_off = entry_off;
@@ -2359,6 +2446,9 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 		gStatMmuCnt++;
 		gStatMmuUs += (t_m1 - t_m0);
 	}
+	/* Invalidate 64 KB SLC asynchronously before this submit batch so CPU WC
+	 * writes to reused VDM/PDS/VBO/UBO/staging BOs are always visible to GPU. */
+	(void)mtk_pvr_slc_flush_inval(false);
 	uint32_t count = args->jobs.count;
 	if (count == 0 || count > 64u || args->jobs.array == 0) {
 		return kIOReturnBadArgument;
@@ -2475,8 +2565,8 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 				volatile uint32_t *fu = (volatile uint32_t *)fq->timeline_ufo.va;
 				__asm__ volatile("dmb ld" ::: "memory");
 				uint32_t fcur = *fu;
-				if ((int32_t)(fq->seqno - fcur) >= 64) {
-					uint32_t wait_target = fq->seqno - 63u;
+				if ((int32_t)(fq->seqno - fcur) >= 56) {
+					uint32_t wait_target = fq->seqno - 55u;
 					uint64_t tw0 = pvr_now_us();
 					(void)pvr_wait_ufo(fq, wait_target, 5000u);
 					uint64_t twd = pvr_now_us() - tw0;
@@ -2492,8 +2582,8 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 				volatile uint32_t *gu = (volatile uint32_t *)gq->timeline_ufo.va;
 				__asm__ volatile("dmb ld" ::: "memory");
 				uint32_t gcur = *gu;
-				if ((int32_t)(gq->seqno - gcur) >= 64) {
-					uint32_t wait_target = gq->seqno - 63u;
+				if ((int32_t)(gq->seqno - gcur) >= 56) {
+					uint32_t wait_target = gq->seqno - 55u;
 					uint64_t tw0 = pvr_now_us();
 					(void)pvr_wait_ufo(gq, wait_target, 5000u);
 					uint64_t twd = pvr_now_us() - tw0;
@@ -2805,8 +2895,8 @@ HakiosPVRUserClient::handleSubmitJobs(struct drm_pvr_ioctl_submit_jobs_args *arg
 			volatile uint32_t *qu = (volatile uint32_t *)q->timeline_ufo.va;
 			__asm__ volatile("dmb ld" ::: "memory");
 			uint32_t qcur = *qu;
-			if ((int32_t)(q->seqno - qcur) >= 32) {
-				uint32_t wait_target = q->seqno - 31u;
+			if ((int32_t)(q->seqno - qcur) >= 56) {
+				uint32_t wait_target = q->seqno - 55u;
 				uint64_t tw0 = pvr_now_us();
 				(void)pvr_wait_ufo(q, wait_target, 5000u);
 				uint64_t twd = pvr_now_us() - tw0;

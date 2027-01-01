@@ -1493,6 +1493,18 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
 		}
 	}
+	if (fence != 0) {
+		bool anyGpu = false;
+		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+			if (surfaces[layer] != NULL && surfaces[layer]->gpuBound) {
+				anyGpu = true;
+				break;
+			}
+		}
+		if (anyGpu) {
+			hakios_pvr_wait_fence(fence, 500u);
+		}
+	}
 	fStatWaiting += mach_absolute_time() - began;
 	began = ready = mach_absolute_time();
 	if (gOnTheBeat) {
@@ -1606,20 +1618,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 					fbZeroLog("fb_zero: first frame not straight: layer 0 empty, set %#x\n", set);
 				}
 			}
-		}
-	}
-	if (fence != 0) {
-		bool anyGpu = false;
-		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
-			if (surfaces[layer] != NULL && surfaces[layer]->gpuBound) {
-				anyGpu = true;
-				break;
-			}
-		}
-		if (anyGpu) {
-			uint64_t wt0 = mach_absolute_time();
-			hakios_pvr_wait_fence(fence, 500u);
-			fStatWaiting += mach_absolute_time() - wt0;
 		}
 	}
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {

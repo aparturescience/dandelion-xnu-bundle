@@ -745,6 +745,15 @@
     return VK_SUCCESS;
 --- a/src/imagination/vulkan/pvr_arch_device.c
 +++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -35,7 +35,7 @@
+ #include "pvr_utrace.h"
+ #include "util/os_misc.h"
+ 
+-#define PVR_GLOBAL_FREE_LIST_INITIAL_SIZE (2U * 1024U * 1024U)
++#define PVR_GLOBAL_FREE_LIST_INITIAL_SIZE (16U * 1024U * 1024U)
+ #define PVR_GLOBAL_FREE_LIST_MAX_SIZE (256U * 1024U * 1024U)
+ #define PVR_GLOBAL_FREE_LIST_GROW_SIZE (1U * 1024U * 1024U)
+ 
 @@ -1048,6 +1048,7 @@
     simple_mtx_destroy(&device->rs_mtx);
  
@@ -895,6 +904,117 @@
        }
     }
     stream_ptr += pvr_cmd_length(CR_ISP_BGOBJDEPTH);
+--- a/src/imagination/vulkan/pvr_arch_mrt.c
++++ b/src/imagination/vulkan/pvr_arch_mrt.c
+@@ -575,19 +575,20 @@
+ static VkResult pvr_pds_fragment_program_create_and_upload(
+    struct pvr_device *device,
+    const VkAllocationCallbacks *allocator,
+-   pco_shader *fs,
++   uint32_t entry_offset,
++   uint32_t temps,
++   bool phase_change,
+    struct pvr_suballoc_bo *shader_bo,
+    struct pvr_pds_upload *pds_frag_prog,
+    bool msaa)
+ {
+    struct pvr_pds_kickusc_program program = { 0 };
+-   pco_data *fs_data = pco_shader_data(fs);
+    uint32_t staging_buffer_size;
+    uint32_t *staging_buffer;
+    VkResult result;
+ 
+    const pvr_dev_addr_t exec_addr =
+-      PVR_DEV_ADDR_OFFSET(shader_bo->dev_addr, fs_data->common.entry_offset);
++      PVR_DEV_ADDR_OFFSET(shader_bo->dev_addr, entry_offset);
+ 
+    /* Note this is not strictly required to be done before calculating the
+     * staging_buffer_size in this particular case. It can also be done after
+@@ -595,10 +596,10 @@
+     */
+    pvr_pds_setup_doutu(&program.usc_task_control,
+                        exec_addr.addr,
+-                       fs_data->common.temps,
++                       temps,
+                        msaa ? ROGUE_PDSINST_DOUTU_SAMPLE_RATE_FULL
+                             : ROGUE_PDSINST_DOUTU_SAMPLE_RATE_INSTANCE,
+-                       fs_data->fs.uses.phase_change);
++                       phase_change);
+ 
+    pvr_pds_kick_usc(&program, NULL, 0, false, PDS_GENERATE_SIZES);
+ 
+@@ -645,18 +646,43 @@
+ {
+    const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
+    const uint32_t cache_line_size = pvr_get_slc_cache_line_size(dev_info);
++   uint8_t *bin_data = NULL;
++   size_t bin_size = 0;
++   uint32_t temps = 0;
++   uint32_t entry_offset = 0;
++   bool phase_change = false;
++   VkResult result;
+ 
+-   pco_shader *loadop = pvr_uscgen_loadop(device->pdevice->pco_ctx, load_op);
+-
+-   VkResult result = pvr_gpu_upload_usc(device,
+-                                        pco_shader_binary_data(loadop),
+-                                        pco_shader_binary_size(loadop),
+-                                        cache_line_size,
+-                                        &load_op->usc_frag_prog_bo);
+-
+-   if (result != VK_SUCCESS) {
++   if (pvr_uscgen_loadop_binary(device->pdevice->pco_ctx,
++                                load_op,
++                                &bin_data,
++                                &bin_size,
++                                &temps,
++                                &entry_offset,
++                                &phase_change)) {
++      result = pvr_gpu_upload_usc(device,
++                                  bin_data,
++                                  bin_size,
++                                  cache_line_size,
++                                  &load_op->usc_frag_prog_bo);
++      free(bin_data);
++      if (result != VK_SUCCESS)
++         return result;
++   } else {
++      pco_shader *loadop = pvr_uscgen_loadop(device->pdevice->pco_ctx, load_op);
++      pco_data *sd = pco_shader_data(loadop);
++      temps = sd->common.temps;
++      entry_offset = sd->common.entry_offset;
++      phase_change = sd->fs.uses.phase_change;
++
++      result = pvr_gpu_upload_usc(device,
++                                  pco_shader_binary_data(loadop),
++                                  pco_shader_binary_size(loadop),
++                                  cache_line_size,
++                                  &load_op->usc_frag_prog_bo);
+       ralloc_free(loadop);
+-      return result;
++      if (result != VK_SUCCESS)
++         return result;
+    }
+ 
+    const bool msaa = load_op->clears_loads_state.unresolved_msaa_mask &
+@@ -665,13 +691,14 @@
+    result =
+       pvr_pds_fragment_program_create_and_upload(device,
+                                                  allocator,
+-                                                 loadop,
++                                                 entry_offset,
++                                                 temps,
++                                                 phase_change,
+                                                  load_op->usc_frag_prog_bo,
+                                                  &load_op->pds_frag_prog,
+                                                  msaa);
+ 
+-   load_op->temps_count = pco_shader_data(loadop)->common.temps;
+-   ralloc_free(loadop);
++   load_op->temps_count = temps;
+ 
+    if (result != VK_SUCCESS)
+       goto err_free_usc_frag_prog_bo;
 --- a/src/imagination/vulkan/pvr_arch_queue.c
 +++ b/src/imagination/vulkan/pvr_arch_queue.c
 @@ -900,6 +900,7 @@
@@ -1077,13 +1197,21 @@
  #include <stdio.h>
  #include <vulkan/vulkan.h>
  
-@@ -131,10 +137,67 @@
+@@ -131,10 +137,175 @@
     return VK_SUCCESS;
  }
  
-+#define PVR_BO_POOL_SLOTS      512u
-+#define PVR_BO_POOL_MAX_BYTES  (112ULL << 20)
-+#define PVR_BO_POOL_MAX_SINGLE (16ULL << 20)
++#define PVR_BO_POOL_SLOTS      384u
++#define PVR_BO_POOL_MAX_BYTES  (48ULL << 20)
++#define PVR_BO_POOL_MAX_SINGLE (8ULL << 20)
++#define PVR_DEF_BO_MAX         256u
++
++static inline bool pvr_bo_flags_poolable(uint64_t flags)
++{
++   return flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED ||
++          (flags & ~(uint64_t)(PVR_BO_ALLOC_FLAG_GPU_UNCACHED |
++                               PVR_BO_ALLOC_FLAG_PM_FW_PROTECT)) == 0;
++}
 +
 +static uint64_t g_bop_hit, g_bop_miss, g_bop_zero_us;
 +static uint64_t g_bop_miss_big, g_bop_miss_flag[16];
@@ -1113,11 +1241,96 @@
 +static uint64_t g_bo_pool_bytes;
 +static uint32_t g_bo_pool_lru;
 +
++struct pvr_def_bo_ent {
++   struct pvr_bo *bo;
++   uint64_t retire_gen;
++};
++static pthread_mutex_t g_def_bo_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct pvr_def_bo_ent g_def_bo[PVR_DEF_BO_MAX];
++static uint32_t g_def_bo_head;
++static uint32_t g_def_bo_cnt;
++
 +static void pvr_bo_free_real(struct pvr_device *device, struct pvr_bo *pvr_bo);
++
++static void pvr_bo_defer_free(struct pvr_device *device,
++                              struct pvr_bo *pvr_bo,
++                              uint64_t retire_gen)
++{
++   struct pvr_def_bo_ent ready[16];
++   uint32_t nready = 0;
++   uint64_t done_gen = hakios_drm_done_gen();
++
++   if (pvr_bo != NULL && retire_gen <= done_gen) {
++      hakios_drm_set_unmap_gen(retire_gen);
++      pvr_bo_free_real(device, pvr_bo);
++      hakios_drm_clear_unmap_gen();
++      pvr_bo = NULL;
++   }
++
++   pthread_mutex_lock(&g_def_bo_lock);
++   if (g_def_bo_cnt >= (PVR_DEF_BO_MAX * 3u) / 4u) {
++      pthread_mutex_unlock(&g_def_bo_lock);
++      done_gen = hakios_drm_done_gen_fresh();
++      pthread_mutex_lock(&g_def_bo_lock);
++   }
++   uint32_t scan = g_def_bo_cnt;
++   uint32_t i = 0;
++   while (i < scan && nready < 16u) {
++      uint32_t idx = (g_def_bo_head + i) % PVR_DEF_BO_MAX;
++      if (g_def_bo[idx].bo != NULL &&
++          g_def_bo[idx].retire_gen <= done_gen) {
++         ready[nready++] = g_def_bo[idx];
++         if (idx == g_def_bo_head) {
++            g_def_bo_head = (g_def_bo_head + 1u) % PVR_DEF_BO_MAX;
++            g_def_bo_cnt--;
++            scan--;
++            continue;
++         }
++         g_def_bo[idx].bo = NULL;
++      }
++      i++;
++   }
++   while (g_def_bo_cnt > 0 && g_def_bo[g_def_bo_head].bo == NULL) {
++      g_def_bo_head = (g_def_bo_head + 1u) % PVR_DEF_BO_MAX;
++      g_def_bo_cnt--;
++   }
++   if (pvr_bo != NULL && retire_gen <= done_gen && nready < 16u) {
++      ready[nready].bo = pvr_bo;
++      ready[nready].retire_gen = retire_gen;
++      nready++;
++      pvr_bo = NULL;
++   }
++   if (pvr_bo != NULL && g_def_bo_cnt >= PVR_DEF_BO_MAX && nready < 16u) {
++      ready[nready++] = g_def_bo[g_def_bo_head];
++      g_def_bo_head = (g_def_bo_head + 1u) % PVR_DEF_BO_MAX;
++      g_def_bo_cnt--;
++   }
++   if (pvr_bo != NULL && g_def_bo_cnt < PVR_DEF_BO_MAX) {
++      uint32_t tail = (g_def_bo_head + g_def_bo_cnt) % PVR_DEF_BO_MAX;
++      g_def_bo[tail].bo = pvr_bo;
++      g_def_bo[tail].retire_gen = retire_gen;
++      g_def_bo_cnt++;
++      pvr_bo = NULL;
++   }
++   pthread_mutex_unlock(&g_def_bo_lock);
++
++   for (uint32_t k = 0; k < nready; k++) {
++      if (ready[k].bo != NULL) {
++         hakios_drm_set_unmap_gen(ready[k].retire_gen);
++         pvr_bo_free_real(ready[k].bo->device, ready[k].bo);
++         hakios_drm_clear_unmap_gen();
++      }
++   }
++   if (pvr_bo != NULL) {
++      hakios_drm_set_unmap_gen(retire_gen);
++      pvr_bo_free_real(device, pvr_bo);
++      hakios_drm_clear_unmap_gen();
++   }
++}
 +
 +static void pvr_bo_pool_drain(struct pvr_device *device)
 +{
-+   struct pvr_bo *to_free[PVR_BO_POOL_SLOTS];
++   struct pvr_bo *to_free[PVR_BO_POOL_SLOTS + PVR_DEF_BO_MAX];
 +   uint32_t cnt = 0;
 +
 +   pthread_mutex_lock(&g_bo_pool_lock);
@@ -1132,6 +1345,21 @@
 +   }
 +   pthread_mutex_unlock(&g_bo_pool_lock);
 +
++   pthread_mutex_lock(&g_def_bo_lock);
++   for (uint32_t i = 0; i < g_def_bo_cnt; i++) {
++      uint32_t idx = (g_def_bo_head + i) % PVR_DEF_BO_MAX;
++      if (g_def_bo[idx].bo != NULL &&
++          (device == NULL || g_def_bo[idx].bo->device == device)) {
++         to_free[cnt++] = g_def_bo[idx].bo;
++         g_def_bo[idx].bo = NULL;
++      }
++   }
++   while (g_def_bo_cnt > 0 && g_def_bo[g_def_bo_head].bo == NULL) {
++      g_def_bo_head = (g_def_bo_head + 1u) % PVR_DEF_BO_MAX;
++      g_def_bo_cnt--;
++   }
++   pthread_mutex_unlock(&g_def_bo_lock);
++
 +   for (uint32_t i = 0; i < cnt; i++)
 +      pvr_bo_free_real(to_free[i]->device, to_free[i]);
 +}
@@ -1145,7 +1373,7 @@
     if (likely(!store))
        return;
  
-@@ -321,6 +384,50 @@
+@@ -321,6 +492,50 @@
     vk_free(&device->vk.alloc, ptr);
  }
  
@@ -1196,7 +1424,7 @@
  /**
   * \brief Helper interface to allocate a GPU buffer and map it to both host and
   * device virtual memory. Host mapping is conditional and is controlled by
-@@ -345,8 +452,74 @@
+@@ -345,8 +560,102 @@
                        uint64_t flags,
                        struct pvr_bo **const pvr_bo_out)
  {
@@ -1206,9 +1434,12 @@
 +   uint64_t req_size = ALIGN_POT(ALIGN_POT(size, alignment),
 +                                 device->ws->page_size);
 +
-+   if ((flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED || flags == 0) &&
++   if (pvr_bo_flags_poolable(flags) &&
 +       req_size <= PVR_BO_POOL_MAX_SINGLE) {
 +      bool want_map = (flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED);
++      bool need_gpu_zero = !want_map &&
++                           ((flags & (PVR_BO_ALLOC_FLAG_GPU_UNCACHED |
++                                      PVR_BO_ALLOC_FLAG_PM_FW_PROTECT)) != 0);
 +      bool busy = false;
 +      uint64_t done_gen = hakios_drm_done_gen();
 +      pthread_mutex_lock(&g_bo_pool_lock);
@@ -1238,31 +1469,56 @@
 +            } else {
 +               memset(pvr_bo->bo->map, 0, req_size);
 +            }
++         } else if (need_gpu_zero) {
++            /* RT dataset / FreeList parameter buffers (rgn_headers, tpc, vheap_rtc,
++             * mta, mlist, fl) must be zeroed before reuse so the PM/TA never sees
++             * stale tile headers. All HakiosPVR BOs are WC-mappable via cached VA. */
++            if (device->ws->ops->buffer_map(pvr_bo->bo, NULL) == VK_SUCCESS) {
++               if (bop_prof) {
++                  struct timespec tz0, tz1;
++                  clock_gettime(CLOCK_MONOTONIC, &tz0);
++                  memset(pvr_bo->bo->map, 0, req_size);
++                  __asm__ volatile("dsb sy" ::: "memory");
++                  clock_gettime(CLOCK_MONOTONIC, &tz1);
++                  int64_t dt = (int64_t)(tz1.tv_sec - tz0.tv_sec) * 1000000LL +
++                               (int64_t)(tz1.tv_nsec - tz0.tv_nsec) / 1000LL;
++                  if (dt > 0) g_bop_zero_us += (uint64_t)dt;
++               } else {
++                  memset(pvr_bo->bo->map, 0, req_size);
++                  __asm__ volatile("dsb sy" ::: "memory");
++               }
++               device->ws->ops->buffer_unmap(pvr_bo->bo, false);
++            } else {
++               pvr_bo_free_real(device, pvr_bo);
++               pvr_bo = NULL;
++            }
 +         }
-+         if (bop_prof && ((++g_bop_hit) % 5000ULL) == 0ULL) {
-+            char buf[256];
-+            int n = snprintf(buf, sizeof(buf),
-+                             "pvr-bop: hit=%llu miss=%llu big=%llu f0=%llu f1=%llu f2=%llu f3=%llu f4=%llu f5=%llu f6=%llu f7=%llu zero_us=%llu pool_mb=%llu\n",
-+                             (unsigned long long)g_bop_hit,
-+                             (unsigned long long)g_bop_miss,
-+                             (unsigned long long)g_bop_miss_big,
-+                             (unsigned long long)g_bop_miss_flag[0],
-+                             (unsigned long long)g_bop_miss_flag[1],
-+                             (unsigned long long)g_bop_miss_flag[2],
-+                             (unsigned long long)g_bop_miss_flag[3],
-+                             (unsigned long long)g_bop_miss_flag[4],
-+                             (unsigned long long)g_bop_miss_flag[5],
-+                             (unsigned long long)g_bop_miss_flag[6],
-+                             (unsigned long long)g_bop_miss_flag[7],
-+                             (unsigned long long)g_bop_zero_us,
-+                             (unsigned long long)(g_bo_pool_bytes >> 20));
-+            if (n > 0) (void)write(2, buf, (size_t)n);
-+            g_bop_zero_us = 0;
++         if (pvr_bo != NULL) {
++            if (bop_prof && ((++g_bop_hit) % 5000ULL) == 0ULL) {
++               char buf[256];
++               int n = snprintf(buf, sizeof(buf),
++                                "pvr-bop: hit=%llu miss=%llu big=%llu f0=%llu f1=%llu f2=%llu f3=%llu f4=%llu f5=%llu f6=%llu f7=%llu zero_us=%llu pool_mb=%llu\n",
++                                (unsigned long long)g_bop_hit,
++                                (unsigned long long)g_bop_miss,
++                                (unsigned long long)g_bop_miss_big,
++                                (unsigned long long)g_bop_miss_flag[0],
++                                (unsigned long long)g_bop_miss_flag[1],
++                                (unsigned long long)g_bop_miss_flag[2],
++                                (unsigned long long)g_bop_miss_flag[3],
++                                (unsigned long long)g_bop_miss_flag[4],
++                                (unsigned long long)g_bop_miss_flag[5],
++                                (unsigned long long)g_bop_miss_flag[6],
++                                (unsigned long long)g_bop_miss_flag[7],
++                                (unsigned long long)g_bop_zero_us,
++                                (unsigned long long)(g_bo_pool_bytes >> 20));
++               if (n > 0) (void)write(2, buf, (size_t)n);
++               g_bop_zero_us = 0;
++            }
++            pvr_bo->ref_count = 1;
++            pvr_bo_store_insert(device->bo_store, pvr_bo);
++            *pvr_bo_out = pvr_bo;
++            return VK_SUCCESS;
 +         }
-+         pvr_bo->ref_count = 1;
-+         pvr_bo_store_insert(device->bo_store, pvr_bo);
-+         *pvr_bo_out = pvr_bo;
-+         return VK_SUCCESS;
 +      }
 +      g_bop_miss++;
 +      g_bop_miss_flag[flags & 15u]++;
@@ -1272,7 +1528,7 @@
  
     pvr_bo = pvr_bo_alloc_bo(device);
     if (!pvr_bo) {
-@@ -354,6 +527,9 @@
+@@ -354,6 +663,9 @@
        goto err_out;
     }
  
@@ -1282,7 +1538,7 @@
     pvr_bo->ref_count = 1;
  
     result = device->ws->ops->buffer_create(device->ws,
-@@ -467,20 +643,12 @@
+@@ -467,20 +779,12 @@
   *
   * \sa #pvr_bo_alloc()
   */
@@ -1304,7 +1560,7 @@
     device->ws->ops->vma_unmap(pvr_bo->vma);
     device->ws->ops->heap_free(pvr_bo->vma);
  
-@@ -492,6 +660,103 @@
+@@ -492,6 +796,103 @@
     pvr_bo_free_bo(device, pvr_bo);
  }
  
@@ -1319,10 +1575,11 @@
 +   pvr_bo_store_remove(device->bo_store, pvr_bo);
 +
 +   if (pvr_bo->device == device &&
-+       ((pvr_bo->alloc_flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED &&
-+         pvr_bo->bo != NULL && pvr_bo->bo->map != NULL) ||
-+        (pvr_bo->alloc_flags == 0 &&
-+         pvr_bo->bo != NULL && pvr_bo->bo->map == NULL)) &&
++       pvr_bo_flags_poolable(pvr_bo->alloc_flags) &&
++       pvr_bo->bo != NULL &&
++       ((pvr_bo->alloc_flags == PVR_BO_ALLOC_FLAG_CPU_MAPPED)
++           ? (pvr_bo->bo->map != NULL)
++           : (pvr_bo->bo->map == NULL)) &&
 +       !pvr_bo->bo->is_imported &&
 +       pvr_bo->vma != NULL &&
 +       pvr_bo->bo->size <= PVR_BO_POOL_MAX_SINGLE) {
@@ -1387,22 +1644,21 @@
 +            g_bo_pool_bytes += bo_sz;
 +            pthread_mutex_unlock(&g_bo_pool_lock);
 +            for (uint32_t i = 0; i < ev_cnt; i++) {
-+               hakios_drm_set_unmap_gen(ev_gen[i]);
-+               pvr_bo_free_real(evicted[i]->device, evicted[i]);
-+               hakios_drm_clear_unmap_gen();
++               pvr_bo_defer_free(evicted[i]->device, evicted[i], ev_gen[i]);
++            }
++            if (ev_cnt == 0 && g_def_bo_cnt > 0) {
++               pvr_bo_defer_free(device, NULL, 0);
 +            }
 +            return;
 +         }
 +      }
 +      pthread_mutex_unlock(&g_bo_pool_lock);
 +      for (uint32_t i = 0; i < ev_cnt; i++) {
-+         hakios_drm_set_unmap_gen(ev_gen[i]);
-+         pvr_bo_free_real(evicted[i]->device, evicted[i]);
-+         hakios_drm_clear_unmap_gen();
++         pvr_bo_defer_free(evicted[i]->device, evicted[i], ev_gen[i]);
 +      }
 +   }
 +
-+   pvr_bo_free_real(device, pvr_bo);
++   pvr_bo_defer_free(device, pvr_bo, hakios_drm_cur_gen());
 +}
 +
  /**
@@ -1485,7 +1741,7 @@
     } else {
        /* Align physical allocations to the page size of the heap that will be
         * used when binding device memory (see pvr_bind_memory()) to ensure the
-@@ -560,11 +592,98 @@
+@@ -560,11 +592,104 @@
     return result;
  }
  
@@ -1493,10 +1749,11 @@
 +#include <pthread.h>
 +extern uint64_t hakios_drm_cur_gen(void);
 +extern uint64_t hakios_drm_done_gen(void);
++extern uint64_t hakios_drm_done_gen_fresh(void);
 +extern void hakios_drm_set_unmap_gen(uint64_t gen);
 +extern void hakios_drm_clear_unmap_gen(void);
 +
-+#define PVR_DEF_VMA_MAX 128u
++#define PVR_DEF_VMA_MAX 256u
 +struct pvr_def_vma_ent {
 +   struct pvr_device *device;
 +   struct pvr_winsys_vma *vma;
@@ -1525,6 +1782,11 @@
 +   uint64_t done_gen = hakios_drm_done_gen();
 +
 +   pthread_mutex_lock(&g_def_vma_lock);
++   if (g_def_vma_cnt >= (PVR_DEF_VMA_MAX * 3u) / 4u) {
++      pthread_mutex_unlock(&g_def_vma_lock);
++      done_gen = hakios_drm_done_gen_fresh();
++      pthread_mutex_lock(&g_def_vma_lock);
++   }
 +   /* Drain up to 16 already-retired entries first (zero GPU wait). */
 +   uint32_t scan = g_def_vma_cnt;
 +   uint32_t i = 0;
@@ -1944,7 +2206,7 @@
 +#include <stdio.h>
 +#include <unistd.h>
 +
-+#define PVR_RT_POOL_MAX 160u
++#define PVR_RT_POOL_MAX 96u
 +
 +struct pvr_rt_pool_ent {
 +   struct pvr_rt_dataset *ds;
@@ -1961,7 +2223,7 @@
  {
     struct pvr_device *device = rt_dataset->device;
  
-@@ -74,3 +106,159 @@
+@@ -74,3 +106,177 @@
  
     vk_free(&device->vk.alloc, rt_dataset);
  }
@@ -2104,6 +2366,24 @@
 +          (oldest_done < 0 || (int32_t)(g_rt_pool[i].lru - g_rt_pool[oldest_done].lru) < 0))
 +         oldest_done = (int)i;
 +   }
++   if (dst < 0 && oldest_done < 0) {
++      pthread_mutex_unlock(&g_rt_pool_lock);
++      done_gen = hakios_drm_done_gen_fresh();
++      pthread_mutex_lock(&g_rt_pool_lock);
++      oldest = 0;
++      oldest_done = -1;
++      for (uint32_t i = 0; i < PVR_RT_POOL_MAX; i++) {
++         if (g_rt_pool[i].ds == NULL) {
++            dst = (int)i;
++            break;
++         }
++         if ((int32_t)(g_rt_pool[i].lru - g_rt_pool[oldest].lru) < 0)
++            oldest = (int)i;
++         if (g_rt_pool[i].retire_gen <= done_gen &&
++             (oldest_done < 0 || (int32_t)(g_rt_pool[i].lru - g_rt_pool[oldest_done].lru) < 0))
++            oldest_done = (int)i;
++      }
++   }
 +   if (dst < 0) {
 +      int ev = (oldest_done >= 0) ? oldest_done : oldest;
 +      victim = g_rt_pool[ev].ds;
@@ -2148,15 +2428,295 @@
  
  #define PVR_MAX_SAMPLE_COUNT 8
  
-@@ -181,6 +184,205 @@
+@@ -181,6 +184,488 @@
     return build_shader(ctx, b.shader, &data);
  }
  
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++/* Zero-miss self-verifying template cache for EOT shaders.
++ *
++ * pvr_usc_eot() with shared_words=false only embeds props->state_words[] as
++ * 32-bit immediate operands (I_BITWISE imm_7_0..imm_31_24, 4 contiguous LE
++ * bytes).  Because state_words[] encodes each render target's GPU virtual
++ * address, the exact-key cache below misses on every new scratch texture/FBO
++ * and runs the full NIR -> PCO -> USC compiler twice per render pass (SPM +
++ * main EOT).  We compile two sentinel probes once per template shape, verify
++ * that every state word maps to a unique 4-byte LE slot and all other bytes
++ * are identical, and patch future calls in <0.2 us with bit-exact output. */
++#define PVR_EOT_TMPL_ENTRIES 32
++
++struct pvr_eot_tmpl_key {
++   uint64_t dev_info;
++   unsigned emit_count;
++   unsigned msaa_samples;
++   unsigned num_output_regs;
++   uint64_t tile_buffer_addrs[PVR_MAX_COLOR_ATTACHMENTS];
++};
++
++struct pvr_eot_tmpl_ent {
++   bool valid;
++   bool patchable;
++   uint64_t stamp;
++   struct pvr_eot_tmpl_key key;
++   uint8_t *data;
++   size_t size;
++   uint32_t temps;
++   uint32_t nwords;
++   uint16_t off[PVR_MAX_COLOR_ATTACHMENTS * 2];
++};
++
++static struct pvr_eot_tmpl_ent g_eot_tmpl[PVR_EOT_TMPL_ENTRIES];
++static uint64_t g_eot_tmpl_stamp;
++static simple_mtx_t g_eot_tmpl_lock = SIMPLE_MTX_INITIALIZER;
++static uint64_t g_eot_tmpl_hits, g_eot_tmpl_builds, g_eot_tmpl_fallbacks;
++
++static void
++pvr_eot_tmpl_key_init(struct pvr_eot_tmpl_key *key,
++                      const struct pvr_eot_props *props,
++                      const struct pvr_device_info *dev_info)
++{
++   unsigned addrs = props->emit_count;
++
++   memset(key, 0, sizeof(*key));
++   key->dev_info = (uint64_t)(uintptr_t)dev_info;
++   key->emit_count = props->emit_count;
++   key->msaa_samples = props->msaa_samples;
++   key->num_output_regs = props->num_output_regs;
++   if (addrs > ARRAY_SIZE(key->tile_buffer_addrs))
++      addrs = ARRAY_SIZE(key->tile_buffer_addrs);
++   if (props->tile_buffer_addrs != NULL && addrs != 0)
++      memcpy(key->tile_buffer_addrs, props->tile_buffer_addrs,
++             addrs * sizeof(key->tile_buffer_addrs[0]));
++}
++
++static bool
++pvr_eot_tmpl_try(pco_ctx *ctx,
++                 struct pvr_eot_props *props,
++                 const struct pvr_device_info *dev_info,
++                 uint8_t **data_out,
++                 size_t *size_out,
++                 uint32_t *temps_out)
++{
++   if (props->shared_words || props->state_words == NULL ||
++       props->emit_count == 0 || props->emit_count > PVR_MAX_COLOR_ATTACHMENTS)
++      return false;
++
++   struct pvr_eot_tmpl_key tkey;
++   pvr_eot_tmpl_key_init(&tkey, props, dev_info);
++   unsigned nwords = props->emit_count * 2u;
++
++   int found = -1;
++   int evict = -1;
++   uint64_t oldest = UINT64_MAX;
++   uint8_t *out = NULL;
++   size_t out_size = 0;
++   uint32_t out_temps = 0;
++   uint16_t offs[PVR_MAX_COLOR_ATTACHMENTS * 2];
++
++   simple_mtx_lock(&g_eot_tmpl_lock);
++   for (unsigned i = 0; i < PVR_EOT_TMPL_ENTRIES; i++) {
++      struct pvr_eot_tmpl_ent *ent = &g_eot_tmpl[i];
++      if (ent->valid && memcmp(&ent->key, &tkey, sizeof(tkey)) == 0) {
++         found = (int)i;
++         ent->stamp = ++g_eot_tmpl_stamp;
++         if (ent->patchable && ent->nwords == nwords) {
++            out = malloc(ent->size);
++            if (out != NULL)
++               memcpy(out, ent->data, ent->size);
++            out_size = ent->size;
++            out_temps = ent->temps;
++            memcpy(offs, ent->off, nwords * sizeof(offs[0]));
++            g_eot_tmpl_hits++;
++         } else {
++            g_eot_tmpl_fallbacks++;
++         }
++         break;
++      }
++      if (ent->stamp < oldest) {
++         oldest = ent->stamp;
++         evict = (int)i;
++      }
++   }
++   simple_mtx_unlock(&g_eot_tmpl_lock);
++
++   if (found >= 0) {
++      if (out == NULL)
++         return false;
++      for (unsigned u = 0; u < props->emit_count; u++) {
++         unsigned s = u * ROGUE_NUM_PBESTATE_STATE_WORDS;
++         uint32_t w0 = props->state_words[s];
++         uint32_t w1 = props->state_words[s + 1];
++         memcpy(out + offs[u * 2u], &w0, sizeof(w0));
++         memcpy(out + offs[u * 2u + 1u], &w1, sizeof(w1));
++      }
++      *data_out = out;
++      *size_out = out_size;
++      *temps_out = out_temps;
++      if ((g_eot_tmpl_hits % 2000ULL) == 0ULL && getenv("HAKIOS_PVR_PROF") != NULL) {
++         char buf[128];
++         int n = snprintf(buf, sizeof(buf), "eot-tmpl: hits=%llu builds=%llu fb=%llu\n",
++                          (unsigned long long)g_eot_tmpl_hits,
++                          (unsigned long long)g_eot_tmpl_builds,
++                          (unsigned long long)g_eot_tmpl_fallbacks);
++         if (n > 0) (void)write(2, buf, (size_t)n);
++      }
++      return true;
++   }
++
++   /* Build and self-verify template outside lock using two high-entropy probes. */
++   uint32_t wordsA[PVR_MAX_COLOR_ATTACHMENTS * ROGUE_NUM_PBESTATE_STATE_WORDS] = { 0 };
++   uint32_t wordsB[PVR_MAX_COLOR_ATTACHMENTS * ROGUE_NUM_PBESTATE_STATE_WORDS] = { 0 };
++   for (unsigned u = 0; u < props->emit_count; u++) {
++      unsigned s = u * ROGUE_NUM_PBESTATE_STATE_WORDS;
++      unsigned k0 = u * 2u;
++      unsigned k1 = k0 + 1u;
++      wordsA[s]     = 0x5A3C7101u + k0 * 0x01030507u;
++      wordsA[s + 1] = 0x5A3C7101u + k1 * 0x01030507u;
++      wordsB[s]     = 0xA5C38EF2u + k0 * 0x02050911u;
++      wordsB[s + 1] = 0xA5C38EF2u + k1 * 0x02050911u;
++   }
++   struct pvr_eot_props pA = *props;
++   struct pvr_eot_props pB = *props;
++   pA.state_words = wordsA;
++   pB.state_words = wordsB;
++
++   pco_shader *shA = pvr_usc_eot(ctx, &pA, dev_info);
++   pco_shader *shB = pvr_usc_eot(ctx, &pB, dev_info);
++   bool ok = false;
++   uint8_t *tmpl_copy = NULL;
++   size_t szA = 0;
++   uint32_t tempsA = 0;
++
++   if (shA != NULL && shB != NULL) {
++      szA = pco_shader_binary_size(shA);
++      size_t szB = pco_shader_binary_size(shB);
++      tempsA = pco_shader_data(shA)->common.temps;
++      uint32_t tempsB = pco_shader_data(shB)->common.temps;
++      const uint8_t *binA = (const uint8_t *)pco_shader_binary_data(shA);
++      const uint8_t *binB = (const uint8_t *)pco_shader_binary_data(shB);
++
++      if (szA == szB && tempsA == tempsB && szA >= nwords * 4u && szA <= 4096u) {
++         uint8_t masked[4096];
++         memset(masked, 0, szA);
++         ok = true;
++         for (unsigned u = 0; u < props->emit_count && ok; u++) {
++            unsigned s = u * ROGUE_NUM_PBESTATE_STATE_WORDS;
++            for (unsigned w = 0; w < 2u; w++) {
++               uint32_t vA = wordsA[s + w];
++               uint32_t vB = wordsB[s + w];
++               int match = -1;
++               for (size_t pos = 0; pos + 4u <= szA; pos++) {
++                  if (memcmp(binA + pos, &vA, 4) == 0 &&
++                      memcmp(binB + pos, &vB, 4) == 0) {
++                     if (match >= 0) {
++                        match = -2;
++                        break;
++                     }
++                     match = (int)pos;
++                  }
++               }
++               if (match < 0 || masked[match] || masked[match + 1] ||
++                   masked[match + 2] || masked[match + 3]) {
++                  ok = false;
++                  break;
++               }
++               masked[match] = masked[match + 1] = masked[match + 2] = masked[match + 3] = 1;
++               offs[u * 2u + w] = (uint16_t)match;
++            }
++         }
++         for (size_t pos = 0; ok && pos < szA; pos++) {
++            if (!masked[pos] && binA[pos] != binB[pos])
++               ok = false;
++         }
++         if (ok) {
++            tmpl_copy = malloc(szA);
++            if (tmpl_copy != NULL)
++               memcpy(tmpl_copy, binA, szA);
++            else
++               ok = false;
++         }
++      }
++   }
++   if (shA != NULL) ralloc_free(shA);
++   if (shB != NULL) ralloc_free(shB);
++
++   simple_mtx_lock(&g_eot_tmpl_lock);
++   g_eot_tmpl_builds++;
++   if (!ok)
++      g_eot_tmpl_fallbacks++;
++   evict = -1;
++   oldest = UINT64_MAX;
++   for (unsigned i = 0; i < PVR_EOT_TMPL_ENTRIES; i++) {
++      struct pvr_eot_tmpl_ent *ent = &g_eot_tmpl[i];
++      if (ent->valid && memcmp(&ent->key, &tkey, sizeof(tkey)) == 0) {
++         evict = (int)i;
++         break;
++      }
++      if (ent->stamp < oldest) {
++         oldest = ent->stamp;
++         evict = (int)i;
++      }
++   }
++   if (evict >= 0) {
++      struct pvr_eot_tmpl_ent *ent = &g_eot_tmpl[evict];
++      free(ent->data);
++      ent->valid = true;
++      ent->patchable = ok;
++      ent->stamp = ++g_eot_tmpl_stamp;
++      ent->key = tkey;
++      ent->data = ok ? tmpl_copy : NULL;
++      ent->size = ok ? szA : 0;
++      ent->temps = ok ? tempsA : 0;
++      ent->nwords = ok ? nwords : 0;
++      if (ok)
++         memcpy(ent->off, offs, nwords * sizeof(offs[0]));
++      tmpl_copy = NULL;
++   }
++   simple_mtx_unlock(&g_eot_tmpl_lock);
++   free(tmpl_copy);
++
++   if (!ok)
++      return false;
++
++   out = malloc(szA);
++   if (out == NULL)
++      return false;
++   simple_mtx_lock(&g_eot_tmpl_lock);
++   if (evict >= 0 && g_eot_tmpl[evict].valid && g_eot_tmpl[evict].patchable &&
++       memcmp(&g_eot_tmpl[evict].key, &tkey, sizeof(tkey)) == 0 &&
++       g_eot_tmpl[evict].size == szA) {
++      memcpy(out, g_eot_tmpl[evict].data, szA);
++      memcpy(offs, g_eot_tmpl[evict].off, nwords * sizeof(offs[0]));
++      g_eot_tmpl_hits++;
++   } else {
++      simple_mtx_unlock(&g_eot_tmpl_lock);
++      free(out);
++      return false;
++   }
++   simple_mtx_unlock(&g_eot_tmpl_lock);
++
++   for (unsigned u = 0; u < props->emit_count; u++) {
++      unsigned s = u * ROGUE_NUM_PBESTATE_STATE_WORDS;
++      uint32_t w0 = props->state_words[s];
++      uint32_t w1 = props->state_words[s + 1];
++      memcpy(out + offs[u * 2u], &w0, sizeof(w0));
++      memcpy(out + offs[u * 2u + 1u], &w1, sizeof(w1));
++   }
++   *data_out = out;
++   *size_out = szA;
++   *temps_out = tempsA;
++   return true;
++}
++
 +/* Bounded exact-key cache of compiled EOT shader binaries.  Zink uses dynamic
 + * rendering and PVR regenerates the EOT program in every render pass and again per
 + * graphics job; the shader only depends on the properties below.  A hit skips
 + * NIR -> PCO -> USC encoding entirely (the caller still uploads the bytes). */
-+#define PVR_EOT_CACHE_ENTRIES 64
++#define PVR_EOT_CACHE_ENTRIES 512
 +
 +struct pvr_eot_cache_key {
 +   uint64_t dev_info;
@@ -2241,6 +2801,9 @@
 +      *temps_out = out_temps;
 +      return true;
 +   }
++
++   if (pvr_eot_tmpl_try(ctx, props, dev_info, data_out, size_out, temps_out))
++      return true;
 +
 +   pvr_eot_cache_key_init(&key, props, dev_info);
 +
@@ -2354,6 +2917,223 @@
  /**
   * Generate a transfer queue shader.
   *
+@@ -1281,6 +1766,216 @@
+    return build_shader(ctx, b.shader, &data);
+ }
+ 
++/* Bounded exact-key cache of compiled loadop USC shader binaries. Zink uses
++ * VK_KHR_dynamic_rendering with LOAD_OP_LOAD on almost every glBindFramebuffer,
++ * and PVR otherwise runs NIR -> PCO -> USC from scratch on every render pass. */
++#define PVR_LOADOP_CACHE_ENTRIES 64
++
++struct pvr_loadop_mrt_key {
++   uint8_t type;
++   uint32_t start;
++   uint32_t offset_dw;
++   uint32_t intermediate_size;
++};
++
++struct pvr_loadop_cache_key {
++   uint64_t ctx_id;
++   uint32_t rt_clear_mask;
++   uint32_t rt_load_mask;
++   uint32_t unresolved_msaa_mask;
++   uint32_t rt_2d_view_3d_mask;
++   int32_t depth_clear_to_reg;
++   VkFormat dest_vk_format[PVR_MAX_COLOR_ATTACHMENTS];
++   struct pvr_loadop_mrt_key mrt[PVR_MAX_COLOR_ATTACHMENTS + 1];
++};
++
++struct pvr_loadop_cache_ent {
++   bool valid;
++   uint64_t stamp;
++   struct pvr_loadop_cache_key key;
++   uint8_t *data;
++   size_t size;
++   uint32_t temps;
++   uint32_t entry_offset;
++   bool phase_change;
++   uint32_t num_tile_buffers;
++   uint32_t const_shareds_count;
++   uint32_t shareds_count;
++};
++
++static struct pvr_loadop_cache_ent g_loadop_cache[PVR_LOADOP_CACHE_ENTRIES];
++static uint64_t g_loadop_cache_stamp;
++static simple_mtx_t g_loadop_cache_lock = SIMPLE_MTX_INITIALIZER;
++
++static bool
++pvr_loadop_cache_key_init(struct pvr_loadop_cache_key *key,
++                          pco_ctx *ctx,
++                          const struct pvr_load_op *load_op)
++{
++   const struct usc_mrt_setup *mrt_setup = load_op->clears_loads_state.mrt_setup;
++   unsigned rt_mask = load_op->clears_loads_state.rt_clear_mask |
++                      load_op->clears_loads_state.rt_load_mask;
++   bool depth_to_reg =
++      load_op->clears_loads_state.depth_clear_to_reg != PVR_NO_DEPTH_CLEAR_TO_REG;
++
++   if (mrt_setup == NULL)
++      return false;
++
++   memset(key, 0, sizeof(*key));
++   key->ctx_id = (uint64_t)(uintptr_t)ctx;
++   key->rt_clear_mask = load_op->clears_loads_state.rt_clear_mask;
++   key->rt_load_mask = load_op->clears_loads_state.rt_load_mask;
++   key->unresolved_msaa_mask = load_op->clears_loads_state.unresolved_msaa_mask;
++   key->rt_2d_view_3d_mask = load_op->clears_loads_state.rt_2d_view_3d_mask;
++   key->depth_clear_to_reg = load_op->clears_loads_state.depth_clear_to_reg;
++
++   u_foreach_bit (rt_idx, rt_mask) {
++      if (rt_idx >= PVR_MAX_COLOR_ATTACHMENTS ||
++          rt_idx >= mrt_setup->num_render_targets)
++         return false;
++      const struct usc_mrt_resource *r = &mrt_setup->mrt_resources[rt_idx];
++      bool tile_buf = r->type != USC_MRT_RESOURCE_TYPE_OUTPUT_REG;
++      key->dest_vk_format[rt_idx] =
++         load_op->clears_loads_state.dest_vk_format[rt_idx];
++      key->mrt[rt_idx].type = (uint8_t)r->type;
++      key->mrt[rt_idx].start = tile_buf ? r->mem.tile_buffer : r->reg.output_reg;
++      key->mrt[rt_idx].offset_dw = tile_buf ? r->mem.offset_dw : 0u;
++      key->mrt[rt_idx].intermediate_size = r->intermediate_size;
++   }
++
++   if (depth_to_reg) {
++      int32_t d_idx = load_op->clears_loads_state.depth_clear_to_reg;
++      if (d_idx < 0 || (uint32_t)d_idx >= mrt_setup->num_render_targets)
++         return false;
++      const struct usc_mrt_resource *r = &mrt_setup->mrt_resources[d_idx];
++      bool tile_buf = r->type != USC_MRT_RESOURCE_TYPE_OUTPUT_REG;
++      key->mrt[PVR_MAX_COLOR_ATTACHMENTS].type = (uint8_t)r->type;
++      key->mrt[PVR_MAX_COLOR_ATTACHMENTS].start =
++         tile_buf ? r->mem.tile_buffer : r->reg.output_reg;
++      key->mrt[PVR_MAX_COLOR_ATTACHMENTS].offset_dw =
++         tile_buf ? r->mem.offset_dw : 0u;
++      key->mrt[PVR_MAX_COLOR_ATTACHMENTS].intermediate_size = r->intermediate_size;
++   }
++
++   return true;
++}
++
++bool
++pvr_uscgen_loadop_binary(pco_ctx *ctx,
++                         struct pvr_load_op *load_op,
++                         uint8_t **data_out,
++                         size_t *size_out,
++                         uint32_t *temps_out,
++                         uint32_t *entry_offset_out,
++                         bool *phase_change_out)
++{
++   struct pvr_loadop_cache_key key;
++   uint8_t *out = NULL;
++   int evict = -1;
++   uint64_t oldest = UINT64_MAX;
++
++   if (!data_out || !size_out || !temps_out || !entry_offset_out ||
++       !phase_change_out)
++      return false;
++
++   if (!pvr_loadop_cache_key_init(&key, ctx, load_op))
++      return false;
++
++   simple_mtx_lock(&g_loadop_cache_lock);
++   for (unsigned i = 0; i < PVR_LOADOP_CACHE_ENTRIES; i++) {
++      struct pvr_loadop_cache_ent *ent = &g_loadop_cache[i];
++      if (ent->valid && memcmp(&ent->key, &key, sizeof(key)) == 0) {
++         out = malloc(ent->size);
++         if (out != NULL)
++            memcpy(out, ent->data, ent->size);
++         *size_out = ent->size;
++         *temps_out = ent->temps;
++         *entry_offset_out = ent->entry_offset;
++         *phase_change_out = ent->phase_change;
++         load_op->num_tile_buffers = ent->num_tile_buffers;
++         load_op->const_shareds_count = ent->const_shareds_count;
++         load_op->shareds_count = ent->shareds_count;
++         ent->stamp = ++g_loadop_cache_stamp;
++         simple_mtx_unlock(&g_loadop_cache_lock);
++         if (out == NULL)
++            return false;
++         *data_out = out;
++         return true;
++      }
++      if (!ent->valid) {
++         evict = (int)i;
++         oldest = 0;
++      } else if (ent->stamp < oldest) {
++         oldest = ent->stamp;
++         evict = (int)i;
++      }
++   }
++   simple_mtx_unlock(&g_loadop_cache_lock);
++
++   /* Miss: compile outside lock, then store in cache. */
++   pco_shader *sh = pvr_uscgen_loadop(ctx, load_op);
++   if (sh == NULL)
++      return false;
++
++   size_t out_size = pco_shader_binary_size(sh);
++   pco_data *sd = pco_shader_data(sh);
++   uint32_t out_temps = sd->common.temps;
++   uint32_t out_entry = sd->common.entry_offset;
++   bool out_phase = sd->fs.uses.phase_change;
++
++   out = malloc(out_size);
++   uint8_t *copy = malloc(out_size);
++   if (out != NULL)
++      memcpy(out, pco_shader_binary_data(sh), out_size);
++   if (copy != NULL)
++      memcpy(copy, pco_shader_binary_data(sh), out_size);
++   ralloc_free(sh);
++
++   if (copy != NULL) {
++      simple_mtx_lock(&g_loadop_cache_lock);
++      int slot = (evict >= 0) ? evict : 0;
++      uint64_t min_s = UINT64_MAX;
++      for (unsigned i = 0; i < PVR_LOADOP_CACHE_ENTRIES; i++) {
++         if (!g_loadop_cache[i].valid) {
++            slot = (int)i;
++            break;
++         }
++         if (memcmp(&g_loadop_cache[i].key, &key, sizeof(key)) == 0) {
++            slot = (int)i;
++            break;
++         }
++         if (g_loadop_cache[i].stamp < min_s) {
++            min_s = g_loadop_cache[i].stamp;
++            slot = (int)i;
++         }
++      }
++      struct pvr_loadop_cache_ent *ent = &g_loadop_cache[slot];
++      free(ent->data);
++      ent->valid = true;
++      ent->stamp = ++g_loadop_cache_stamp;
++      ent->key = key;
++      ent->data = copy;
++      ent->size = out_size;
++      ent->temps = out_temps;
++      ent->entry_offset = out_entry;
++      ent->phase_change = out_phase;
++      ent->num_tile_buffers = load_op->num_tile_buffers;
++      ent->const_shareds_count = load_op->const_shareds_count;
++      ent->shareds_count = load_op->shareds_count;
++      simple_mtx_unlock(&g_loadop_cache_lock);
++   }
++
++   if (out == NULL)
++      return false;
++
++   *data_out = out;
++   *size_out = out_size;
++   *temps_out = out_temps;
++   *entry_offset_out = out_entry;
++   *phase_change_out = out_phase;
++   return true;
++}
++
+ pco_shader *pvr_uscgen_clear_attach(pco_ctx *ctx,
+                                     struct pvr_clear_attach_props *props)
+ {
 --- a/src/imagination/vulkan/pvr_usc.h
 +++ b/src/imagination/vulkan/pvr_usc.h
 @@ -43,6 +43,18 @@
@@ -2375,6 +3155,25 @@
  /* Transfer queue shader generation. */
  struct pvr_tq_props {};
  
+@@ -159,6 +171,18 @@
+ 
+ pco_shader *pvr_uscgen_loadop(pco_ctx *ctx, struct pvr_load_op *load_op);
+ 
++/* Cached variant of pvr_uscgen_loadop(): returns a malloc'd copy of the encoded
++ * USC shader binary + metadata and populates load_op->{num_tile_buffers,
++ * const_shareds_count,shareds_count}. Avoids re-running NIR -> PCO -> USC on
++ * every dynamic rendering CmdBeginRendering(LOAD_OP_LOAD) pass. */
++bool pvr_uscgen_loadop_binary(pco_ctx *ctx,
++                              struct pvr_load_op *load_op,
++                              uint8_t **data_out,
++                              size_t *size_out,
++                              uint32_t *temps_out,
++                              uint32_t *entry_offset_out,
++                              bool *phase_change_out);
++
+ /* Clear attachment shader generation. */
+ struct pvr_clear_attach_props {
+    unsigned dword_count;
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 @@ -83,6 +83,7 @@

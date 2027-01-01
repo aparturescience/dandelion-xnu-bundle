@@ -27,7 +27,18 @@ for f in shim.Image dandelion-xnu.dtb dandelion.payload; do
     fi
 done
 
-"$ADB" shell 'mkdir -p /cache/hakios'
+# Verify /cache is mounted RW on a real block device (not OrangeFox RAM tmpfs!).
+"$ADB" shell '
+if ! grep -q "^/dev/block/.* /cache " /proc/mounts; then
+    mount -t ext4 /dev/block/by-name/cache /cache 2>/dev/null || mount -t ext4 /dev/block/mmcblk0p40 /cache 2>/dev/null || true
+fi
+if ! grep -qE "^/dev/block/[^ ]+ /cache [^ ]+ ([^ ]*,)?rw(,| |$)" /proc/mounts; then
+    echo "ERROR: /cache is NOT mounted RW on a block device! Refusing to write to RAM tmpfs." >&2
+    grep " /cache " /proc/mounts >&2 || true
+    exit 1
+fi
+mkdir -p /cache/hakios
+'
 for f in shim.Image dandelion-xnu.dtb dandelion.payload; do
     "$ADB" push "$OUT/$f" "/cache/hakios/$f"
     if (( ALSO_SD )); then

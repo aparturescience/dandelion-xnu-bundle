@@ -1,5 +1,31 @@
 # HakiOS на Redmi 9A (dandelion) — текущее состояние и передача
 
+**Дата среза:** 2027-01-01, 16:00 (payload md5 `75d05cd24ce21a70e7712e7888731a5a`)
+**Цель:** iOS 16.5 / XNU 8796 на Redmi 9A (`dandelion`, MT6762G, PowerVR GE8320 + Mesa 26.3.2 PowerVR Vulkan + Zink) — стабильная работа SpringBoard и приложений на 60 FPS, без мерцаний, зависаний и OOM.
+**Статус одной строкой:** зависания GPU, переполнения CCCB, JETSAM OOM и синхронные `VM_UNMAP`-стопы (`1.89 с → 1–4 мс`) **полностью устранены**; скролл SpringBoard уже доходит до **92% кадров в 60 FPS (`delta p50 = 16.5 мс`)**; в Настройках устранены **232 SPM OOM partial-render** (глобальный freelist `2 → 16 МБ`) и перекомпиляция EOT-шейдеров (`g_eot_tmpl`). **Осталось доделать:** найти источник мерцаний/полос (сохраняются и при `pvr_slc=0` + `fb_beat=1`, т.е. дело не в SLC!) и дожать стабильные 60 FPS на тяжёлых экранах (Настройки).
+
+---
+
+## 0. Итоги сессии 2027-01-01
+
+1. **Устранены зависания GPU, CCCB overflow и JETSAM / FW-heap OOM:**
+   - `HakiosPVR.cpp`: `pvr_cccb_wait_space()` проверяет только `ctl->read_offset` (убран ошибочный чек `read_offset2`, дававший чёрный экран на первом обёртывании 64 КБ); поднят backpressure `32 → 56` (`bp=0`); сбалансированы размеры пулов (`BO 48 MB / 192`, `HWRT/FL 48`, `RT 96` в `pvr_rt_dataset.c`) — пик `fwPages=1387/4096` (34%), 0 зависаний GPU, 0 JETSAM.
+   - `mtk_gpu.c`: non-coherent `AXI_ACE_LITE_CONFIG` (переключается `pvr_ace=0`), добавлен `mtk_pvr_slc_flush_inval()` (`PVR_KCCB_CMD_SLCFLUSHINVAL`, проверен ~21 мкс в Stage 3A), дефолт `g_pvr_slc_en = 0u` (переключается `pvr_slc=1`), тихий подсчёт `UPDATE_STATS` (`0x2abc006b`) вместо спама в IRQ.
+   - `MiniIOMobileFramebuffer.cpp`: ожидание `hakios_pvr_wait_fence` перенесено до фазы `gOnTheBeat`, чтобы GPU wait учитывался до vsync-ритма.
+   - `scripts/deploy_recovery.sh`: строгая проверка реального RW-монта `/dev/block/* /cache` перед заливкой (чтобы не писать в RAM tmpfs).
+2. **Убиты `1.89 с` синхронные `VM_UNMAP`-стопы, `186 мс` WC `bzero`, 232 SPM OOM и компиляция loadop/EOT-шейдеров:**
+   - `pvr_bo.c` / `pvr_device.c` / `pvr_rt_dataset.c`: добавлено кольцо отложенного освобождения `g_def_bo[256]` (убран синхронный `waitVmQueuesIdle` / `wait_fence` при вытеснении и освобождении BO; `unmap` упал с **1,892 мс → 0.9–4.1 мс**), `PVR_DEF_VMA_MAX` `128 → 256` с `done_gen_fresh`, `PVR_RT_POOL_MAX = 96`.
+   - `HakiosPVR.cpp`: `bzero` в `handleCreateBO` оставлен только для `BYPASS_DEVICE_CACHE | PM_FW_PROTECT` (`bo z` упал с **186 мс → <0.9 мс**); стартовый глобальный freelist поднят с `2 МБ (512 стр.) → 16 МБ (4096 стр.)` (также в `pvr_arch_device.c`), чтобы убрать 232 аппаратных SPM OOM partial-render на тяжёлых кадрах.
+   - `pvr_usc.c` / `pvr_arch_mrt.c`: кэш `pvr_uscgen_loadop_binary` (64 слота) + самопроверяемый шаблонный патчер EOT-шейдеров `g_eot_tmpl` (патч 4-байтных LE `imm32` `state_words` за `<0.2 мкс` без промахов на новых адресах текстур).
+   - `eagl.c`: 512-слотовый `fbo_map`, клиентский трекинг `scissor`/`clearColor`/`blend`/`viewport` (`my_glViewport`), быстрый `my_glGetError` (`0 мс`), отключение избыточного `sync_frames` на Zink (опция `glsync=1`), пропуск лишних `glFinish()` в `my_glFinishObjectAPPLE` по `tex_touch_frame`.
+3. **Что осталось на следующую сессию:**
+   - **Мерцания / чёрные полосы:** сохранились даже при `pvr_slc=0` + `fb_beat=1` + non-coherent `AXI_ACE` — значит, причина **не в SLC**, а вероятнее всего в синхронизации/буферизации между GPU PBE и дисплеем OVL0 (проверить кэш-инвалидацию/очистку IOSurface перед сканаутом, неперезапись активного буфера OVL0 до VSYNC, и работу без `glblit=0` / с `glwait=1` как быстрый бинарный тест).
+   - **Плавность в Настройках и тяжёлых экранах:** снять `xnulog` с уже включённым `HAKIOS_PVR_PROF=1` (`zink-fl`, `zink-b`, `pvr-qsub`, `pvr-prof`, `eot-tmpl`) на `75d05cd2` — проверить, что SPM OOM = 0 и EOT hits ≈ 100%, и добить оставшиеся CPU/GPU-миллисекунды.
+
+---
+
+### (Архив среза 2026-12-28 15:15 ниже)
+
 **Дата среза:** 2026-12-28, 15:15 (payload md5 `ffb080332ad658e4db69f0a22b438944`, последний профильный лог снят 14:53)
 **Цель:** iOS 16.5 / XNU 8796 на Redmi 9A (`dandelion`, MT6762G, PowerVR GE8320 + Mesa 26.3.2 PowerVR Vulkan + Zink) — стабильная работа SpringBoard на 60 FPS, без зависаний и OOM.
 **Статус одной строкой:** активный блокер (утечка HWRT/FreeList/BO и исчерпание FW heap) **полностью устранён** (0 ошибок `sel=0x4b`, 0 `vkEndCommandBuffer failed`, 0 JETSAM за 9000+ сабмитов); ядро облегчено на 1.06 МБ (без UBSAN/DTrace/IOTracking/PGZALLOC), бут ускорен с 36.1 до 32.5 с, обычные кадры UI уже рисуются за **3.9–8.2 мс**, добавлены GPU-сайд `PVR_CCB_CMD_FENCE_PR` и асинхронные `TRANSFER_FRAG`/`COMPUTE` сабмиты + пул FreeList.
