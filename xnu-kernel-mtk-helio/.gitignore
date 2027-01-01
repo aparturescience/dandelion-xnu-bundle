@@ -36,6 +36,9 @@ fw-*/
 !/kernel/deps/host/bin/xnu-clang
 !/kernel/deps/build/
 /kernel/deps/build/*
+!/kernel/deps/build/connsys-fw/
+/kernel/deps/build/connsys-fw/*
+!/kernel/deps/build/connsys-fw/connsys_fw_embed.h
 !/kernel/deps/build/pthread/
 /kernel/deps/build/pthread/*
 !/kernel/deps/build/pthread/build.sh
