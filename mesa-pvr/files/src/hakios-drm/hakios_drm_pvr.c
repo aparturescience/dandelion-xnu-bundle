@@ -868,9 +868,9 @@ p_record_submit_syncobjs(const void *data, size_t size)
 		}
 		if (any_sig) break;
 	}
+	if (!any_sig) return;
 	uint64_t done_gen = 0, cur_gen = 0;
 	if (hakios_wait_gen(0, 2u, &done_gen, &cur_gen) != 0) return;
-	if (!any_sig) return;
 
 	pthread_mutex_lock(&g_so_lock);
 	for (uint32_t j = 0; j < jcnt; j++) {

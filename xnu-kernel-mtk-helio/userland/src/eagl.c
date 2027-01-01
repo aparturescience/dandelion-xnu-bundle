@@ -72,6 +72,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hakios_gl.h"
@@ -199,6 +200,16 @@ eagl_trace_floats(const float *values, int count)
 }
 
 static uint64_t
+thread_cpu_us(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
+		return 0;
+	}
+	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
+static uint64_t
 now_us(void)
 {
 	static mach_timebase_info_data_t base;
@@ -307,7 +318,7 @@ struct eagl {
 	/* a frame's worth */
 	unsigned calls, draws, triangles, uploads, clears, last_draws, fl_cnt;
 	uint64_t upload_bytes, began, attaching, flushing;
-	uint64_t mc_us, lock_us, emc_us, lmc_us, gl_us, draw_us, mc_calls;
+	uint64_t mc_us, lock_us, emc_us, lmc_us, gl_us, draw_us, mc_calls, cpu_began_us;
 	uint64_t cur_gl_began;
 	/* everything so far */
 	unsigned frames, shaders, programs, errors, shared, refused;
@@ -342,6 +353,9 @@ static struct eagl *g_bound_ctx;
 static pthread_t g_bound_tid;
 static struct eagl *contexts[8];
 static uint32_t slot_calls[SLOTS];
+static uint64_t frame_slot_us[SLOTS];
+static uint32_t frame_slot_cnt[SLOTS];
+static uint64_t slot_began_us;
 static int check_errors = 1;            /* ask the library for an error after every call (the first frames) */
 static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
 /*
@@ -435,6 +449,9 @@ eagl_enter(struct eagl *e, unsigned offset)
 	}
 	slot_calls[offset / 8]++;
 	e->calls++;
+	if (call_timing && enter_depth == 1) {
+		slot_began_us = now_us();
+	}
 	if (slow_calls_us != 0) {
 		call_began_us = now_us();
 	}
@@ -460,6 +477,10 @@ eagl_leave(struct eagl *e, unsigned offset)
 			say("tl: slow %s %llu at %llu, frame %u%s\n", eagl_slot_name(offset), now - call_began_us, now, e->frames + 1,
 			    e->in_frame ? "" : " (before its first draw)");
 		}
+	}
+	if (call_timing && enter_depth == 1) {
+		frame_slot_us[offset / 8] += now_us() - slot_began_us;
+		frame_slot_cnt[offset / 8]++;
 	}
 	if (--enter_depth == 0) {
 		uint64_t t0 = 0;
@@ -730,7 +751,7 @@ surface_changed(struct eagl *e, struct image *image)
 		return false;
 	}
 	image->looked = e->frames + 1;
-	for (size_t at = 0; at + 8 <= size; at += 8) {
+	for (size_t at = 0; at + 8 <= size; at += 128) {
 		memcpy(&word, base + at, 8);
 		sum = (sum ^ word) * 0x9e3779b97f4a7c15ull;
 		sum ^= sum >> 29;
@@ -1066,6 +1087,7 @@ frame_begin(struct eagl *e)
 	}
 	e->in_frame = true;
 	e->began = now_us();
+	e->cpu_began_us = call_timing ? thread_cpu_us() : 0;
 	eagl_tracing = e->frames + 1 >= trace_first && e->frames + 1 <= trace_last;
 	if ((trace_at != 0 && e->began >= trace_at) || (trace_draws != 0 && e->last_draws == trace_draws) || trace_function_met) {
 		trace_left = trace_frames;      /* (once) */
@@ -1203,7 +1225,7 @@ frame_end(struct eagl *e, bool finished)
 	if (e->triangles > e->most_triangles) {
 		e->most_triangles = e->triangles;
 	}
-	if (call_timing && (e->frames <= 40 || e->frames % 20 == 0)) {
+	if (call_timing && (after - e->began > 30000 || e->frames <= 10 || e->frames % 100 == 0)) {
 		uint64_t tot = after - e->began;
 		uint64_t in_lib = e->mc_us + e->gl_us;
 		int64_t out = (int64_t)tot - (int64_t)in_lib;
@@ -1212,12 +1234,39 @@ frame_end(struct eagl *e, bool finished)
 		    "out), %llu before it for the IOSurfaces\n", e->frames, e->calls, e->draws, e->triangles, e->clears, e->uploads,
 		    e->upload_bytes >> 10, copied, copied == 1 ? "" : "s", in_place, tot, e->flushing, waited - before,
 		    after - waited, e->attaching);
-		say("hakios-gl: prof %u: tot=%llu mc=%llu(%llu) lock=%llu emc=%llu lmc=%llu gl=%llu fl=%llu(%u) draw=%llu out=%lld\n",
-		    e->frames, (unsigned long long)tot, (unsigned long long)e->mc_us,
+		uint64_t cpu_used = thread_cpu_us() - e->cpu_began_us;
+		say("hakios-gl: prof %u: tot=%llu cpu=%llu mc=%llu(%llu) lock=%llu emc=%llu lmc=%llu gl=%llu fl=%llu(%u) draw=%llu out=%lld\n",
+		    e->frames, (unsigned long long)tot, (unsigned long long)cpu_used, (unsigned long long)e->mc_us,
 		    (unsigned long long)e->mc_calls, (unsigned long long)e->lock_us,
 		    (unsigned long long)e->emc_us, (unsigned long long)e->lmc_us,
 		    (unsigned long long)e->gl_us, (unsigned long long)e->flushing, e->fl_cnt,
 		    (unsigned long long)e->draw_us, (long long)out);
+		if (tot > 30000) {
+			static unsigned slow_f_logged;
+			if (slow_f_logged++ < 30) {
+				char top[256] = "";
+				size_t used = 0;
+				for (unsigned k = 0; k < 6; k++) {
+					unsigned bi = 0;
+					uint64_t bu = 0;
+					for (unsigned s = 0; s < SLOTS; s++) {
+						if (frame_slot_us[s] > bu) {
+							bu = frame_slot_us[s];
+							bi = s;
+						}
+					}
+					if (bu == 0) break;
+					used += (size_t)snprintf(top + used, sizeof(top) - used, "%s%s=%llu(%u)",
+					    k ? " " : "", eagl_slot_name(bi * 8u), (unsigned long long)bu, frame_slot_cnt[bi]);
+					frame_slot_us[bi] = 0;
+				}
+				say("hakios-gl: top %u: %s\n", e->frames, top);
+			}
+		}
+	}
+	if (call_timing) {
+		memset(frame_slot_us, 0, sizeof(frame_slot_us));
+		memset(frame_slot_cnt, 0, sizeof(frame_slot_cnt));
 	}
 	if (call_timing && (e->frames == 30 || e->frames % 200 == 0)) {
 		summary(e);

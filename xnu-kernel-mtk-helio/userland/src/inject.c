@@ -49,6 +49,7 @@ static void *prof_main(void *unused);  /* bbd_prof=1 */
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <signal.h>
 #include <sys/ucontext.h>
@@ -3138,6 +3139,126 @@ bluetool_serves(void)
 	dispatch_main();
 }
 
+extern int proc_pid_rusage(int pid, int flavor, rusage_info_t *buffer);
+
+static uint64_t
+proc_cpu_ns(pid_t pid)
+{
+	struct rusage_info_v0 u;
+	if (proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&u) != 0) {
+		return 0;
+	}
+	return u.ri_user_time + u.ri_system_time;
+}
+
+static void *
+cpu_top_thread(void *unused)
+{
+	struct {
+		uintptr_t f[16];
+		unsigned count;
+	} slots[256];
+	thread_t me = mach_thread_self();
+	mach_timebase_info_data_t base;
+
+	(void)unused;
+	mach_timebase_info(&base);
+	sleep(25);
+	for (int win = 0; win < 10; win++) {
+		unsigned rounds = 0, running = 0;
+		uint64_t end = mach_absolute_time() + 10ULL * NSEC_PER_SEC * base.denom / base.numer;
+
+		memset(slots, 0, sizeof(slots));
+		while (mach_absolute_time() < end) {
+			thread_act_array_t threads;
+			mach_msg_type_number_t n;
+
+			if (task_threads(mach_task_self(), &threads, &n) != KERN_SUCCESS) {
+				break;
+			}
+			for (unsigned r = 0; r < 25; r++, rounds++) {
+				for (mach_msg_type_number_t i = 0; i < n; i++) {
+					thread_basic_info_data_t info;
+					mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+					arm_thread_state64_t st;
+
+					if (threads[i] == me ||
+					    thread_info(threads[i], THREAD_BASIC_INFO, (thread_info_t)&info, &c) != KERN_SUCCESS ||
+					    info.run_state != TH_STATE_RUNNING ||
+					    thread_suspend(threads[i]) != KERN_SUCCESS) {
+						continue;
+					}
+					c = ARM_THREAD_STATE64_COUNT;
+					if (thread_get_state(threads[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) == KERN_SUCCESS) {
+						uintptr_t f[16] = { 0 }, fp;
+						uint64_t h = 0;
+						f[0] = (uintptr_t)arm_thread_state64_get_pc(st) & 0x0000000fffffffffULL;
+						f[1] = (uintptr_t)arm_thread_state64_get_lr(st) & 0x0000000fffffffffULL;
+						fp = (uintptr_t)arm_thread_state64_get_fp(st);
+						for (unsigned k = 2; k < 16 && fp != 0 && (fp & 7) == 0; k++) {
+							uintptr_t next = ((uintptr_t *)fp)[0];
+							f[k] = ((uintptr_t *)fp)[1] & 0x0000000fffffffffULL;
+							if (next <= fp) break;
+							fp = next;
+						}
+						for (unsigned k = 0; k < 16; k++) {
+							h = h * 31 + (f[k] >> 4);
+						}
+						for (unsigned p = 0; p < 256; p++) {
+							unsigned idx = (unsigned)(h + p) % 256;
+							if (slots[idx].count == 0) {
+								memcpy(slots[idx].f, f, sizeof(f));
+							} else {
+								int same = 1;
+								for (unsigned k = 0; k < 16; k++) {
+									if ((slots[idx].f[k] >> 4) != (f[k] >> 4)) { same = 0; break; }
+								}
+								if (!same) continue;
+							}
+							slots[idx].count++;
+							break;
+						}
+						running++;
+					}
+					thread_resume(threads[i]);
+				}
+				usleep(2000);
+			}
+			for (mach_msg_type_number_t i = 0; i < n; i++) {
+				mach_port_deallocate(mach_task_self(), threads[i]);
+			}
+			vm_deallocate(mach_task_self(), (vm_address_t)threads, n * sizeof(threads[0]));
+		}
+		say("hakios: bb_stack[%d]: %u rounds, %u running (%.2f/round)\n",
+		    win, rounds, running, rounds ? (double)running / rounds : 0.0);
+		if (running < 200) continue;
+		for (unsigned top = 0; top < 8; top++) {
+			int best = -1;
+			char line[768] = "";
+			size_t pos = 0;
+			for (unsigned i = 0; i < 256; i++) {
+				if (slots[i].count && (best < 0 || slots[i].count > slots[best].count)) best = (int)i;
+			}
+			if (best < 0) break;
+			for (unsigned k = 0; k < 16 && slots[best].f[k]; k++) {
+				Dl_info dl;
+				if (dladdr((void *)slots[best].f[k], &dl) && dl.dli_fname != NULL) {
+					const char *bn = strrchr(dl.dli_fname, '/');
+					pos += (size_t)snprintf(line + pos, sizeof(line) - pos, "%s%s+%#lx",
+					    k ? " <- " : "", bn ? bn + 1 : dl.dli_fname,
+					    (unsigned long)(slots[best].f[k] - (uintptr_t)dl.dli_fbase));
+				} else {
+					pos += (size_t)snprintf(line + pos, sizeof(line) - pos, "%s%#lx",
+					    k ? " <- " : "", (unsigned long)slots[best].f[k]);
+				}
+			}
+			say("hakios: stack[%d] %u: %s\n", win, slots[best].count, line);
+			slots[best].count = 0;
+		}
+	}
+	return NULL;
+}
+
 __attribute__((constructor))
 static void
 hakios_init(void)
@@ -3196,6 +3317,11 @@ hakios_init(void)
 		 */
 		input_start();
 		orientation_start();
+		if (strstr(arguments, "bb_stack=1") != NULL) {
+			pthread_t ct;
+			pthread_create(&ct, NULL, cpu_top_thread, NULL);
+			pthread_detach(ct);
+		}
 	} else if (strncmp(name, "containermanagerd", 17) == 0) {
 		container_manager_fixes();
 	} else if (strcmp(name, "lsd") == 0) {
