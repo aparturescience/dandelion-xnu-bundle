@@ -335,6 +335,8 @@ audio_recording_init(void)
 	    loader_sound[0]);
 }
 
+extern void mtk_audio_init(void);
+
 void
 hakios_audio_init(void)
 {
@@ -347,4 +349,5 @@ hakios_audio_init(void)
 	report_call = thread_call_allocate(audio_report, NULL);
 	audio_recording_init();
 	hakios_virtio_sound_init();
+	mtk_audio_init();
 }
