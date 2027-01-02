@@ -25,6 +25,7 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
 #include <libkern/c++/OSCollectionIterator.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSString.h>
@@ -419,11 +420,14 @@ public:
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn setProperties(OSObject * properties) APPLE_KEXT_OVERRIDE;
 	volatile uint32_t * fPwm;
+	volatile uint32_t * fDsi;
 	uint32_t        fPwmPeriod, fPwmDuty;
+	uint32_t        fDsiBrightness;
 	bool            fBacklightOn;
 	void initBacklight(void);
 	void setBacklightPower(bool on);
 	void setBrightness(uint32_t num, uint32_t den);
+	void sendDsiBacklight(uint32_t val, int fmt);
 	void publishModes(void);
 	MiniIOSurface * defaultSurface(void);
 	void present(const uint8_t * swap);
@@ -673,17 +677,188 @@ IOMobileFramebuffer::zeroStart(void)
 
 #define DISP_PWM0_PA    0x1100e000u
 #define DISP_PWM_EN     (0x00u / 4)
-#define DISP_PWM_COMMIT (0x08u / 4)
-#define DISP_PWM_CON_1  (0x14u / 4)
+#define DISP_PWM_COMMIT (0x0Cu / 4)
+#define DISP_PWM_CON_0  (0x18u / 4)
+#define DISP_PWM_CON_1  (0x1Cu / 4)
+
+#define DSI0_PA              0x14014000u
+#define DSI_REG_START        (0x000u / 4)
+#define DSI_REG_INTSTA       (0x00Cu / 4)
+#define DSI_REG_MODE_CTRL    (0x014u / 4)
+#define DSI_REG_VM_CMD_CON   (0x130u / 4)
+#define DSI_REG_VM_CMD_DATA0 (0x134u / 4)
+#define DSI_VM_CMD_START_BIT (1u << 16)
+#define DSI_VM_CMD_EN_BIT    (1u << 0)
+#define DSI_VM_LONG_PKT_BIT  (1u << 1)
+#define DSI_VM_TS_VFP_EN_BIT (1u << 5)
+#define DSI_DCS_SHORT_1      0x15u
+#define DSI_DCS_LONG         0x39u
+
+static int gPwmCon0, gPwmCon1, gPwmEn, gPwmCalls, gPwmPwrCalls, gPwmDutyReq = -1;
+static int gDsiModeCtrl, gDsiVmCon, gDsiVmData0, gDsiIntsta, gDsiStart;
+static int gDsiBlReq = -1, gDsiFmt = 0;
+static IOMobileFramebuffer *gPrimaryFb;
+
+static int
+sysctl_dsi_bl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	int val = gDsiBlReq;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+	if (err || req->newptr == USER_ADDR_NULL) {
+		return err;
+	}
+	if (val < 0) {
+		val = 0;
+	}
+	if (val > 2047) {
+		val = 2047;
+	}
+	gDsiBlReq = val;
+	if (gPrimaryFb != NULL) {
+		if (val > 0) {
+			gPrimaryFb->fDsiBrightness = (uint32_t)val;
+			gPrimaryFb->fBacklightOn = true;
+		} else {
+			gPrimaryFb->fBacklightOn = false;
+		}
+		gPrimaryFb->sendDsiBacklight((uint32_t)val, gDsiFmt);
+	}
+	return 0;
+}
+
+static int
+sysctl_pwm_duty(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	int val = gPwmDutyReq;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+	if (err || req->newptr == USER_ADDR_NULL) {
+		return err;
+	}
+	if (val < 0) {
+		val = 0;
+	}
+	gPwmDutyReq = val;
+	if (gPrimaryFb != NULL) {
+		if (val == 0) {
+			gPrimaryFb->setBacklightPower(false);
+		} else {
+			gPrimaryFb->setBacklightPower(true);
+			gPrimaryFb->setBrightness((uint32_t)val, 1023u);
+		}
+	}
+	return 0;
+}
+
+SYSCTL_DECL(_kern_hakios);
+SYSCTL_INT(_kern_hakios, OID_AUTO, pwm_con0, CTLFLAG_RD | CTLFLAG_LOCKED, &gPwmCon0, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, pwm_con1, CTLFLAG_RD | CTLFLAG_LOCKED, &gPwmCon1, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, pwm_en, CTLFLAG_RD | CTLFLAG_LOCKED, &gPwmEn, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, pwm_calls, CTLFLAG_RD | CTLFLAG_LOCKED, &gPwmCalls, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, pwm_pwr_calls, CTLFLAG_RD | CTLFLAG_LOCKED, &gPwmPwrCalls, 0, "");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, pwm_duty, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_pwm_duty, "I", "write DISP_PWM0 duty 0..1023");
+SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_mode_ctrl, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiModeCtrl, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_vm_con, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiVmCon, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_vm_data0, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiVmData0, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_intsta, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiIntsta, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_start, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiStart, 0, "");
+SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_fmt, CTLFLAG_RW | CTLFLAG_LOCKED, &gDsiFmt, 0, "");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, dsi_bl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_dsi_bl, "I", "send DSI0 DCS 0x51 brightness 0..2047");
+
+void
+IOMobileFramebuffer::sendDsiBacklight(uint32_t val, int fmt)
+{
+	if (fDsi == NULL) {
+		return;
+	}
+	uint32_t mode = fDsi[DSI_REG_MODE_CTRL];
+	gDsiModeCtrl = (int)mode;
+	if (mode == 0) {
+		/* Not in video mode; skip VM_CMD */
+		return;
+	}
+	uint32_t vm = fDsi[DSI_REG_VM_CMD_CON];
+	/* Preserve other flags, ensure VM_CMD_EN and TS_VFP_EN, replace LONG_PKT and CM_DATA_* */
+	vm &= 0x000000FDu;
+	vm |= DSI_VM_CMD_EN_BIT | DSI_VM_TS_VFP_EN_BIT;
+	if (fmt == 1) {
+		/* Short packet DCS 0x51, 8-bit (0..255) */
+		uint32_t b = (val >> 3) & 0xFFu;
+		vm &= ~DSI_VM_LONG_PKT_BIT;
+		vm = (vm & 0x000000FFu) | (DSI_DCS_SHORT_1 << 8) | (0x51u << 16) | (b << 24);
+		fDsi[DSI_REG_VM_CMD_CON] = vm;
+	} else if (fmt == 2) {
+		/* Short packet DCS 0x51, raw low byte */
+		uint32_t b = val & 0xFFu;
+		vm &= ~DSI_VM_LONG_PKT_BIT;
+		vm = (vm & 0x000000FFu) | (DSI_DCS_SHORT_1 << 8) | (0x51u << 16) | (b << 24);
+		fDsi[DSI_REG_VM_CMD_CON] = vm;
+	} else if (fmt == 3) {
+		/* Long packet DCS 0x51, 2 bytes shifted (hi = val>>4, lo = (val<<4)&0xf0) */
+		uint32_t hi = (val >> 4) & 0xFFu;
+		uint32_t lo = (val << 4) & 0xFFu;
+		vm |= DSI_VM_LONG_PKT_BIT;
+		vm = (vm & 0x000000FFu) | (DSI_DCS_LONG << 8) | (3u << 16);
+		fDsi[DSI_REG_VM_CMD_CON] = vm;
+		__builtin_arm_dsb(0xf);
+		fDsi[DSI_REG_VM_CMD_DATA0] = 0x51u | (hi << 8) | (lo << 16);
+	} else {
+		/* Default fmt == 0: Long packet DCS 0x51, 11-bit BE (hi = val>>8, lo = val&0xff) */
+		uint32_t hi = (val >> 8) & 0xFFu;
+		uint32_t lo = val & 0xFFu;
+		vm |= DSI_VM_LONG_PKT_BIT;
+		vm = (vm & 0x000000FFu) | (DSI_DCS_LONG << 8) | (3u << 16);
+		fDsi[DSI_REG_VM_CMD_CON] = vm;
+		__builtin_arm_dsb(0xf);
+		fDsi[DSI_REG_VM_CMD_DATA0] = 0x51u | (hi << 8) | (lo << 16);
+	}
+	__builtin_arm_dsb(0xf);
+	uint32_t start = fDsi[DSI_REG_START];
+	fDsi[DSI_REG_START] = start & ~DSI_VM_CMD_START_BIT;
+	__builtin_arm_dsb(0xf);
+	fDsi[DSI_REG_START] = start | DSI_VM_CMD_START_BIT;
+	__builtin_arm_dsb(0xf);
+	IODelay(20000);
+	gDsiStart = (int)fDsi[DSI_REG_START];
+	gDsiIntsta = (int)fDsi[DSI_REG_INTSTA];
+	gDsiVmCon = (int)fDsi[DSI_REG_VM_CMD_CON];
+	gDsiVmData0 = (int)fDsi[DSI_REG_VM_CMD_DATA0];
+}
 
 void
 IOMobileFramebuffer::initBacklight(void)
 {
+	gPrimaryFb = this;
 	fPwm = (volatile uint32_t *) ml_io_map(DISP_PWM0_PA, PAGE_SIZE);
+	fDsi = (volatile uint32_t *) ml_io_map(DSI0_PA, PAGE_SIZE);
+	fDsiBrightness = 1473u;
+	fBacklightOn = true;
+	if (fDsi != NULL) {
+		gDsiModeCtrl = (int)fDsi[DSI_REG_MODE_CTRL];
+		gDsiVmCon = (int)fDsi[DSI_REG_VM_CMD_CON];
+		gDsiVmData0 = (int)fDsi[DSI_REG_VM_CMD_DATA0];
+		gDsiIntsta = (int)fDsi[DSI_REG_INTSTA];
+		gDsiStart = (int)fDsi[DSI_REG_START];
+		if (((uint32_t)gDsiVmData0 & 0xFFu) == 0x51u) {
+			uint32_t hi = ((uint32_t)gDsiVmData0 >> 8) & 0xFFu;
+			uint32_t lo = ((uint32_t)gDsiVmData0 >> 16) & 0xFFu;
+			uint32_t initBl = (hi << 8) | lo;
+			if (initBl > 0 && initBl <= 2047u) {
+				fDsiBrightness = initBl;
+			}
+		}
+		gDsiBlReq = (int)fDsiBrightness;
+		IOLog("MiniIOMobileFramebuffer: DSI0 mapped (mode=0x%x, vm_con=0x%x, bl=%u, intsta=0x%x)\n",
+		    gDsiModeCtrl, gDsiVmCon, fDsiBrightness, gDsiIntsta);
+	}
 	if (fPwm == NULL) {
 		return;
 	}
 	uint32_t con1 = fPwm[DISP_PWM_CON_1];
+	gPwmCon0 = (int)fPwm[DISP_PWM_CON_0];
+	gPwmCon1 = (int)con1;
+	gPwmEn = (int)fPwm[DISP_PWM_EN];
 	fPwmPeriod = con1 & 0xfffu;
 	fPwmDuty = (con1 >> 16) & 0x1fffu;
 	if (fPwmPeriod == 0) {
@@ -692,42 +867,40 @@ IOMobileFramebuffer::initBacklight(void)
 	if (fPwmDuty == 0) {
 		fPwmDuty = fPwmPeriod / 2;
 	}
-	fBacklightOn = (fPwm[DISP_PWM_EN] & 1u) != 0;
-	IOLog("MiniIOMobileFramebuffer: DISP_PWM0 mapped (period=%u, duty=%u, on=%d)\n",
-	    fPwmPeriod, fPwmDuty, fBacklightOn);
+	IOLog("MiniIOMobileFramebuffer: DISP_PWM0 mapped (con0=0x%x, period=%u, duty=%u)\n",
+	    gPwmCon0, fPwmPeriod, fPwmDuty);
 }
 
 void
 IOMobileFramebuffer::setBacklightPower(bool on)
 {
-	if (fPwm == NULL || fBacklightOn == on) {
+	gPwmPwrCalls++;
+	if (fDsi == NULL || fBacklightOn == on) {
 		return;
 	}
 	fBacklightOn = on;
-	uint32_t duty = on ? fPwmDuty : 0u;
-	fPwm[DISP_PWM_CON_1] = ((duty & 0x1fffu) << 16) | (fPwmPeriod & 0xfffu);
-	__builtin_arm_dsb(0xf);
-	fPwm[DISP_PWM_COMMIT] = 1u;
-	__builtin_arm_dsb(0xf);
-	fPwm[DISP_PWM_EN] = on ? 1u : 0u;
-	__builtin_arm_dsb(0xf);
+	uint32_t bl = on ? (fDsiBrightness > 0 ? fDsiBrightness : 1473u) : 0u;
+	gDsiBlReq = (int)bl;
+	sendDsiBacklight(bl, gDsiFmt);
 }
 
 void
 IOMobileFramebuffer::setBrightness(uint32_t num, uint32_t den)
 {
-	if (fPwm == NULL || den == 0) {
+	gPwmCalls++;
+	if (fDsi == NULL || den == 0) {
 		return;
 	}
 	if (num > den) {
 		num = den;
 	}
-	fPwmDuty = (uint32_t)(((uint64_t)num * fPwmPeriod) / den);
+	uint32_t bl = (uint32_t)(((uint64_t)num * 2047u) / den);
+	if (bl > 0) {
+		fDsiBrightness = bl;
+	}
+	gDsiBlReq = (int)bl;
 	if (fBacklightOn) {
-		fPwm[DISP_PWM_CON_1] = ((fPwmDuty & 0x1fffu) << 16) | (fPwmPeriod & 0xfffu);
-		__builtin_arm_dsb(0xf);
-		fPwm[DISP_PWM_COMMIT] = 1u;
-		__builtin_arm_dsb(0xf);
+		sendDsiBacklight(bl, gDsiFmt);
 	}
 }
 
@@ -2216,6 +2389,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	case kFBMethodSwapSignal:
 	case kFBMethodSwapCancel:
 	case kFBMethodSwapCancelAll:
+		return kIOReturnSuccess;
 	case kFBMethodRequestPowerChange:
 		if (args->scalarInputCount >= 1) {
 			fOwner->setBacklightPower(in[0] != 0);
