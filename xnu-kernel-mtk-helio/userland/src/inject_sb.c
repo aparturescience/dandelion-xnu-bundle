@@ -1758,6 +1758,286 @@ log_init_with_cadisplay_mode(id self, SEL selector, id mode, double scale, long 
 	return original_init_with_cadisplay_mode(self, selector, mode, scale, rotation);
 }
 
+static int
+hakios_sysctl_int(const char *name, int *out, int new_val, bool write)
+{
+	size_t len = sizeof(*out);
+
+	if (write) {
+		return sysctlbyname(name, NULL, NULL, &new_val, sizeof(new_val));
+	}
+	return sysctlbyname(name, out, &len, NULL, 0);
+}
+
+static float last_nonzero_bl = 1473.0f / 2047.0f;
+static int last_written_bl = -1;
+
+static float
+dsi_get_brightness(void)
+{
+	int bl = -1;
+
+	if (hakios_sysctl_int("kern.hakios.dsi_bl", &bl, 0, false) == 0 && bl > 0) {
+		if (bl > 2047) {
+			bl = 2047;
+		}
+		last_nonzero_bl = (float)bl / 2047.0f;
+		return last_nonzero_bl;
+	}
+	return last_nonzero_bl;
+}
+
+static void
+dsi_set_brightness(float level)
+{
+	int bl;
+
+	if (level < 0.0f) {
+		level = 0.0f;
+	}
+	if (level > 1.0f) {
+		level = 1.0f;
+	}
+	bl = (int)(level * 2047.0f + 0.5f);
+	if (bl < 10) {
+		bl = 10;
+	}
+	last_nonzero_bl = (float)bl / 2047.0f;
+	if (bl == last_written_bl) {
+		return;
+	}
+	last_written_bl = bl;
+	hakios_sysctl_int("kern.hakios.dsi_bl", NULL, bl, true);
+}
+
+extern float BKSDisplayBrightnessGetCurrent(void);
+extern void BKSDisplayBrightnessSet(float level, int unknown);
+
+static float
+my_BKSDisplayBrightnessGetCurrent(void)
+{
+	return dsi_get_brightness();
+}
+
+static void
+my_BKSDisplayBrightnessSet(float level, int unknown)
+{
+	dsi_set_brightness(level);
+	BKSDisplayBrightnessSet(level, unknown);
+}
+
+static id (*orig_bsc_copy_prop)(id, SEL, id);
+static id (*orig_bsc_copy_prop_disp)(id, SEL, id, id);
+static BOOL (*orig_bsc_set_prop)(id, SEL, id, id);
+static BOOL (*orig_bsc_set_prop_disp)(id, SEL, id, id, id);
+
+static id
+make_nsnumber_float(float v)
+{
+	return SEND1(id, objc_getClass("NSNumber"), "numberWithFloat:", float, v);
+}
+
+static id
+make_nsstring(const char *s)
+{
+	return SEND1(id, objc_getClass("NSString"), "stringWithUTF8String:", const char *, s);
+}
+
+static id
+dsi_brightness_dict(float v)
+{
+	id keys[3] = { make_nsstring("Brightness"), make_nsstring("Nits"), make_nsstring("NitsPhysical") };
+	id vals[3] = { make_nsnumber_float(v), make_nsnumber_float(v * 400.0f), make_nsnumber_float(v * 400.0f) };
+	return ((id (*)(id, SEL, id *, id *, unsigned long))objc_msgSend)(
+	    objc_getClass("NSDictionary"), sel_registerName("dictionaryWithObjects:forKeys:count:"), vals, keys, 3);
+}
+
+static id
+my_bsc_copy_prop(id self, SEL selector, id key)
+{
+	const char *k = key ? text_of(key) : NULL;
+
+	if (k != NULL && strcmp(k, "DisplayBrightness") == 0) {
+		return dsi_brightness_dict(dsi_get_brightness());
+	}
+	if (k != NULL && strcmp(k, "DisplayBrightnessFactor") == 0) {
+		return make_nsnumber_float(dsi_get_brightness());
+	}
+	return orig_bsc_copy_prop ? orig_bsc_copy_prop(self, selector, key) : NULL;
+}
+
+static id
+my_bsc_copy_prop_disp(id self, SEL selector, id key, id disp)
+{
+	const char *k = key ? text_of(key) : NULL;
+
+	if (k != NULL && strcmp(k, "DisplayBrightness") == 0) {
+		return dsi_brightness_dict(dsi_get_brightness());
+	}
+	if (k != NULL && strcmp(k, "DisplayBrightnessFactor") == 0) {
+		return make_nsnumber_float(dsi_get_brightness());
+	}
+	return orig_bsc_copy_prop_disp ? orig_bsc_copy_prop_disp(self, selector, key, disp) : NULL;
+}
+
+static bool
+extract_brightness_float(id prop, float *out)
+{
+	Class num_cls = objc_getClass("NSNumber");
+	Class dict_cls = objc_getClass("NSDictionary");
+
+	if (prop == NULL) {
+		return false;
+	}
+	if (num_cls && SEND1(BOOL, prop, "isKindOfClass:", id, num_cls)) {
+		*out = SEND(float, prop, "floatValue");
+		return true;
+	}
+	if (dict_cls && SEND1(BOOL, prop, "isKindOfClass:", id, dict_cls)) {
+		id v = SEND1(id, prop, "objectForKey:", id, make_nsstring("Brightness"));
+		if (v != NULL && num_cls && SEND1(BOOL, v, "isKindOfClass:", id, num_cls)) {
+			*out = SEND(float, v, "floatValue");
+			return true;
+		}
+	}
+	return false;
+}
+
+static BOOL
+my_bsc_set_prop(id self, SEL selector, id prop, id key)
+{
+	const char *k = key ? text_of(key) : NULL;
+	float v = 0.0f;
+
+	if (k != NULL && (strcmp(k, "DisplayBrightness") == 0 || strcmp(k, "DisplayBrightnessFactor") == 0)) {
+		if (extract_brightness_float(prop, &v)) {
+			dsi_set_brightness(v);
+		}
+		return YES;
+	}
+	return orig_bsc_set_prop ? orig_bsc_set_prop(self, selector, prop, key) : NO;
+}
+
+static BOOL
+my_bsc_set_prop_disp(id self, SEL selector, id prop, id key, id disp)
+{
+	const char *k = key ? text_of(key) : NULL;
+	float v = 0.0f;
+
+	if (k != NULL && (strcmp(k, "DisplayBrightness") == 0 || strcmp(k, "DisplayBrightnessFactor") == 0)) {
+		if (extract_brightness_float(prop, &v)) {
+			dsi_set_brightness(v);
+		}
+		return YES;
+	}
+	return orig_bsc_set_prop_disp ? orig_bsc_set_prop_disp(self, selector, prop, key, disp) : NO;
+}
+
+static void (*orig_cc_display_view_will_appear)(id, SEL, BOOL);
+static bool cc_display_hooked;
+
+static void
+hakios_slider_changed(__unused id self, __unused SEL selector, id sender)
+{
+	if (sender != NULL && class_respondsToSelector(object_getClass(sender), sel_registerName("value"))) {
+		float val = ((float (*)(id, SEL))objc_msgSend)(sender, sel_registerName("value"));
+		dsi_set_brightness(val);
+	}
+}
+
+static void
+my_cc_display_view_will_appear(id self, SEL selector, BOOL animated)
+{
+	Class dm_cls = objc_getClass("CCUIDisplayModuleViewController");
+
+	if (orig_cc_display_view_will_appear) {
+		orig_cc_display_view_will_appear(self, selector, animated);
+	}
+	if (dm_cls == NULL || !SEND1(BOOL, self, "isKindOfClass:", id, dm_cls)) {
+		return;
+	}
+	id slider = NULL;
+	if (class_respondsToSelector(object_getClass(self), sel_registerName("sliderView"))) {
+		slider = SEND(id, self, "sliderView");
+	} else {
+		object_getInstanceVariable(self, "_sliderView", (void **)&slider);
+	}
+	if (slider != NULL) {
+		if (class_respondsToSelector(object_getClass(slider), sel_registerName("setEnabled:"))) {
+			SEND1(void, slider, "setEnabled:", BOOL, YES);
+		}
+		if (class_respondsToSelector(object_getClass(slider), sel_registerName("setUserInteractionEnabled:"))) {
+			SEND1(void, slider, "setUserInteractionEnabled:", BOOL, YES);
+		}
+		if (class_respondsToSelector(object_getClass(slider), sel_registerName("addTarget:action:forControlEvents:"))) {
+			((void (*)(id, SEL, id, SEL, unsigned long))objc_msgSend)(
+			    slider, sel_registerName("addTarget:action:forControlEvents:"),
+			    self, sel_registerName("_hakiosSliderChanged:"), (1UL << 12));
+		}
+		if (class_respondsToSelector(object_getClass(slider), sel_registerName("setValue:animated:"))) {
+			((void (*)(id, SEL, float, BOOL))objc_msgSend)(
+			    slider, sel_registerName("setValue:animated:"), dsi_get_brightness(), NO);
+		}
+	}
+}
+
+static void
+try_hook_display_module(void)
+{
+	Class cls;
+	Method m;
+
+	if (cc_display_hooked) {
+		return;
+	}
+	cls = objc_getClass("CCUIDisplayModuleViewController");
+	if (cls == NULL) {
+		return;
+	}
+	class_addMethod(cls, sel_registerName("_hakiosSliderChanged:"), (IMP)hakios_slider_changed, "v@:@");
+	m = class_getInstanceMethod(cls, sel_registerName("viewWillAppear:"));
+	if (m != NULL) {
+		orig_cc_display_view_will_appear = (void (*)(id, SEL, BOOL))method_setImplementation(m, (IMP)my_cc_display_view_will_appear);
+		cc_display_hooked = true;
+		say("hakios: Control Center DisplayModule slider hooked\n");
+	}
+}
+
+static void
+bundle_loaded_cb(__unused CFNotificationCenterRef center, __unused void *observer, __unused CFNotificationName name,
+    __unused const void *object, __unused CFDictionaryRef userInfo)
+{
+	try_hook_display_module();
+}
+
+static void
+control_center_brightness_fixes(void)
+{
+	Class bsc;
+	Method m;
+
+	dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
+	bsc = objc_getClass("BrightnessSystemClient");
+	if (bsc != NULL) {
+		if ((m = class_getInstanceMethod(bsc, sel_registerName("copyPropertyForKey:"))) != NULL) {
+			orig_bsc_copy_prop = (id (*)(id, SEL, id))method_setImplementation(m, (IMP)my_bsc_copy_prop);
+		}
+		if ((m = class_getInstanceMethod(bsc, sel_registerName("copyPropertyForKey:andDisplay:"))) != NULL) {
+			orig_bsc_copy_prop_disp = (id (*)(id, SEL, id, id))method_setImplementation(m, (IMP)my_bsc_copy_prop_disp);
+		}
+		if ((m = class_getInstanceMethod(bsc, sel_registerName("setProperty:forKey:"))) != NULL) {
+			orig_bsc_set_prop = (BOOL (*)(id, SEL, id, id))method_setImplementation(m, (IMP)my_bsc_set_prop);
+		}
+		if ((m = class_getInstanceMethod(bsc, sel_registerName("setProperty:withKey:andDisplay:"))) != NULL) {
+			orig_bsc_set_prop_disp = (BOOL (*)(id, SEL, id, id, id))method_setImplementation(m, (IMP)my_bsc_set_prop_disp);
+		}
+	}
+	try_hook_display_module();
+	CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), NULL, bundle_loaded_cb,
+	    CFSTR("NSBundleDidLoadNotification"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+	say("hakios: brightness hooks installed (BrightnessSystemClient=%s)\n", bsc ? "ok" : "NO");
+}
+
 __attribute__((constructor))
 static void
 hakios_springboard_init(void)
@@ -1813,6 +2093,7 @@ hakios_springboard_init(void)
 	show_camera_icon(12);
 	show_camera_icon(40);
 	enable_dynamic_island();
+	control_center_brightness_fixes();
 	load_tweaks();
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	watch_for_faults();
@@ -2031,4 +2312,6 @@ struct sb_interpose {
 __attribute__((used, section("__DATA,__interpose"))) static const struct sb_interpose sb_exit_interpose[] = {
 	{ (const void *)sb_exit_traced, (const void *)exit },
 	{ (const void *)sb_under_exit_traced, (const void *)_exit },
+	{ (const void *)my_BKSDisplayBrightnessGetCurrent, (const void *)BKSDisplayBrightnessGetCurrent },
+	{ (const void *)my_BKSDisplayBrightnessSet, (const void *)BKSDisplayBrightnessSet },
 };

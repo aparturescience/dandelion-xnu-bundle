@@ -763,7 +763,7 @@ SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_vm_data0, CTLFLAG_RD | CTLFLAG_LOCKED, &g
 SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_intsta, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiIntsta, 0, "");
 SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_start, CTLFLAG_RD | CTLFLAG_LOCKED, &gDsiStart, 0, "");
 SYSCTL_INT(_kern_hakios, OID_AUTO, dsi_fmt, CTLFLAG_RW | CTLFLAG_LOCKED, &gDsiFmt, 0, "");
-SYSCTL_PROC(_kern_hakios, OID_AUTO, dsi_bl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern_hakios, OID_AUTO, dsi_bl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     NULL, 0, sysctl_dsi_bl, "I", "send DSI0 DCS 0x51 brightness 0..2047");
 
 void
