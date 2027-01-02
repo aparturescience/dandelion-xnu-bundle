@@ -7,6 +7,9 @@
 #include <pexpert/pexpert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/conf.h>
+#include <miscfs/devfs/devfs.h>
+#include <sys/uio.h>
 #include <sys/hakios_input.h>
 #include <sys/systm.h>
 #include "hakios_board.h"
@@ -312,10 +315,11 @@ static void keys_thread(void *argument, wait_result_t result) {
 	for (;;) {
 		uint32_t mem1 = mmio_read(g_kpd, KPD_KP_MEM1);
 		uint16_t top = 0;
-		key_update(&volume_down, (mem1 & 1u) == 0, HAKIOS_BUTTON_VOLUME_DOWN);
-		if (pmic_topstatus(&top)) {
+		bool pmic_ok = pmic_topstatus(&top);
+		key_update(&volume_down, (mem1 & 2u) == 0, HAKIOS_BUTTON_VOLUME_DOWN);
+		key_update(&volume_up, ((mem1 & 1u) == 0) || (pmic_ok && (top & MT6357_HOMEKEY_DEB) == 0), HAKIOS_BUTTON_VOLUME_UP);
+		if (pmic_ok) {
 			key_update(&power, (top & MT6357_PWRKEY_DEB) == 0, HAKIOS_BUTTON_LOCK);
-			key_update(&volume_up, (top & MT6357_HOMEKEY_DEB) == 0, HAKIOS_BUTTON_VOLUME_UP);
 		} else if (!g_pmic_fail_logged) {
 			g_pmic_fail_logged = true;
 			printf("mtkkeys6357: PMIC TOPSTATUS read failed; retrying\n");
@@ -323,11 +327,71 @@ static void keys_thread(void *argument, wait_result_t result) {
 		keys_wait_ms(20);
 	}
 }
+#define GPIO_PA_TORCH   0x10005000u
+#define TORCH_PIN_HWCE  150u
+#define TORCH_PIN_HWEN  151u
+static vm_offset_t g_torch_gpio;
+static uint32_t g_torch_level;
+
+static void torch_pin_out(uint32_t pin, int level) {
+	uint32_t mode_off = 0x300u + 0x10u * (pin / 8u);
+	uint32_t shift = 4u * (pin % 8u);
+	uint32_t bank = pin / 32u, bit = 1u << (pin % 32u);
+	mmio_write(g_torch_gpio, mode_off, mmio_read(g_torch_gpio, mode_off) & ~(0xfu << shift));
+	mmio_write(g_torch_gpio, (level ? 0x104u : 0x108u) + 0x10u * bank, bit);
+	mmio_write(g_torch_gpio, 0x004u + 0x10u * bank, bit);
+}
+
+static int torch_open(dev_t dev __unused, int flags __unused, int devtype __unused, struct proc *p __unused) { return 0; }
+static int torch_close(dev_t dev __unused, int flags __unused, int devtype __unused, struct proc *p __unused) { return 0; }
+static int torch_read(dev_t dev __unused, struct uio *uio, int ioflag __unused) {
+	uint32_t v = g_torch_level;
+	if (uio_resid(uio) < (user_ssize_t)sizeof(v)) return EINVAL;
+	return uiomove((caddr_t)&v, sizeof(v), uio);
+}
+static int torch_write(dev_t dev __unused, struct uio *uio, int ioflag __unused) {
+	uint32_t v = 0;
+	int err;
+	if (uio_resid(uio) < (user_ssize_t)sizeof(v)) return EINVAL;
+	err = uiomove((caddr_t)&v, sizeof(v), uio);
+	if (err) return err;
+	if (v > 1000u) v = 1000u;
+	g_torch_level = v;
+	if (g_torch_gpio != 0) {
+		torch_pin_out(TORCH_PIN_HWEN, 0);
+		torch_pin_out(TORCH_PIN_HWCE, v > 0 ? 1 : 0);
+	}
+	return 0;
+}
+
+static const struct cdevsw torch_cdevsw = {
+	.d_open = torch_open, .d_close = torch_close, .d_read = torch_read, .d_write = torch_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static void mtk_torch_init(void) {
+	uint32_t t = 0;
+	int major;
+	if (!PE_parse_boot_argn("torch", &t, sizeof(t)) || t == 0) return;
+	g_torch_gpio = ml_io_map(GPIO_PA_TORCH, MMIO_SIZE);
+	if (g_torch_gpio == 0) return;
+	torch_pin_out(TORCH_PIN_HWCE, 0);
+	torch_pin_out(TORCH_PIN_HWEN, 0);
+	major = cdevsw_add(-1, &torch_cdevsw);
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-torch") == NULL) {
+		printf("mtk-torch: cannot create /dev/hakios-torch\n");
+	} else {
+		printf("mtk-torch: /dev/hakios-torch ready (SY7803 GPIO %u/%u)\n", TORCH_PIN_HWCE, TORCH_PIN_HWEN);
+	}
+}
+
 void mtk_keys_mt6357_init(void) {
 	const struct hakios_board *board = hakios_board();
 	uint32_t which = 0;
 	thread_t thread;
 	if (board == NULL || (board->features & HAKIOS_HAS_KEYS_MT6357) == 0) return;
+	mtk_torch_init();
 	if (PE_parse_boot_argn("buttons", &which, sizeof(which)) && which == 0) return;
 	if (kernel_thread_start(keys_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);

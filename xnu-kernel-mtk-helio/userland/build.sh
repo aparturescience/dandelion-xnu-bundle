@@ -176,6 +176,7 @@ cp obj/child root/bin/child
 mkdir -p root/LaunchDaemons
 rm -f root/LaunchDaemons/*.plist
 cp com.hakios.varstore.plist com.hakios.nullcomm.plist root/LaunchDaemons/
+[ -f ../ssh/authorized_keys ] && cp com.hakios.sshd.plist root/LaunchDaemons/
 echo "Darwin on image built $(date '+%Y-%m-%d %H:%M')" > root/etc/motd
 # 300000 bytes, byte i = (i*31 + (i>>8)) & 0xff; init verifies it through read() and mmap()
 python3 -c "import sys; sys.stdout.buffer.write(bytes((i*31 + (i>>8)) & 0xff for i in range(300000)))" > root/share/pattern.bin
@@ -359,6 +360,9 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 			-o obj/render-ca-wallpaper ../tools/render-ca-wallpaper.m &&
 			mkdir -p root/share && obj/render-ca-wallpaper "$WALLPAPER" root/share/wallpaper.jpg 375 812 0.4 | tail -1
 	fi
+	if [ ! -f root/share/wallpaper.jpg ] && [ -f wallpaper.jpg ]; then
+		mkdir -p root/share && cp wallpaper.jpg root/share/wallpaper.jpg
+	fi
 	[ -f obj/libhakios-media.dylib ] && cp obj/libhakios-media.dylib root/lib/     # (as with cpu_test)
 	[ -f obj/libhakios-app.dylib ] && cp obj/libhakios-app.dylib root/lib/
 	[ -f obj/libhakios-tweaks.dylib ] && cp obj/libhakios-tweaks.dylib root/lib/
@@ -384,7 +388,11 @@ if [ -d $SYSFILES/rootfs/usr/lib ]; then
 		cp src/metal_plugin.plist root/lib/HakiosMetal.bundle/Info.plist
 		cp obj/metal_props obj/metal_drv_test obj/psgrep root/bin/
 		# on the Mali the driver's compiler is inside libOSMesa (tools/mesa/panfrost-osmesa-air.patch)
-		ln -s libOSMesa.8.dylib root/lib/libhakiosair.dylib
+		if [ -f obj/libhakiosair.dylib ]; then
+			cp obj/libhakiosair.dylib root/lib/
+		else
+			ln -s libOSMesa.8.dylib root/lib/libhakiosair.dylib
+		fi
 		# QC_METALLIB=FILE: QuartzCore's shaders in AIR for CoreAnimation's Metal renderer (boot-arg
 		# camtl=1, src/inject.c give_quartzcore_its_shaders): the AIR slice of a macOS QuartzCore's
 		# default.metallib, which is Apple's and not kept in the repository
@@ -475,6 +483,10 @@ fi
 if [ -d ../fw-gpu ]; then
 	mkdir -p root/fw
 	cp ../fw-gpu/* root/fw/
+fi
+if [ -d ../fw ]; then
+	mkdir -p root/fw
+	cp ../fw/* root/fw/
 fi
 # ... and the image of the Wi-Fi DSP, from /vendor/firmware_mnt/image of the same Android into ../fw-wifi
 # (bsd/dev/hakios_wifi.c; 7.6 MB), with what the radio's firmware is sent once it runs: this phone's
@@ -713,6 +725,9 @@ if [ -z "$SKIP_SYSTEM" ] && [ -f $SYSFILES/system.manifest ] && [ -f $CACHE/dyld
 	# our audio device, where the audio server looks for such plug-ins (and for no others: Apple's are left out)
 	mkdir -p sysroot/System/Library/Audio/Plug-Ins/HAL
 	ln -s /hakios/lib/HakiosAudio.driver sysroot/System/Library/Audio/Plug-Ins/HAL/HakiosAudio.driver
+	# our Metal driver bundle, where Metal.framework looks for MetalPluginName.bundle
+	mkdir -p sysroot/System/Library/Extensions
+	ln -s /hakios/lib/HakiosMetal.bundle sysroot/System/Library/Extensions/HakiosMetal.bundle
 	# the OS cryptex: on a device a separate volume grafted at /System/Cryptexes/OS. It holds the dyld
 	# shared cache (dyld looks there first) and a few libraries and resources outside the cache.
 	mkdir -p sysroot/System/Cryptexes

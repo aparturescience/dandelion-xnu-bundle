@@ -17,3 +17,5 @@ __pycache__/
 /xnu-kernel-mtk-helio/fw/*
 !/xnu-kernel-mtk-helio/fw/rogue_22.87.104.18_v1.fw
 tools/__pycache__/
+/xnu-kernel-mtk-helio/ssh/
+/work/toolbin/zstd

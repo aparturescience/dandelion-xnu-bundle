@@ -417,6 +417,13 @@ public:
 	bool            fRecWrapped;            /* (rec_ring) the memory has been full once: frames go over the oldest */
 
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
+	virtual IOReturn setProperties(OSObject * properties) APPLE_KEXT_OVERRIDE;
+	volatile uint32_t * fPwm;
+	uint32_t        fPwmPeriod, fPwmDuty;
+	bool            fBacklightOn;
+	void initBacklight(void);
+	void setBacklightPower(bool on);
+	void setBrightness(uint32_t num, uint32_t den);
 	void publishModes(void);
 	MiniIOSurface * defaultSurface(void);
 	void present(const uint8_t * swap);
@@ -664,6 +671,87 @@ IOMobileFramebuffer::zeroStart(void)
 	    fPanelWidth, fPanelHeight, fWidth, fHeight, cx, cy);
 }
 
+#define DISP_PWM0_PA    0x1100e000u
+#define DISP_PWM_EN     (0x00u / 4)
+#define DISP_PWM_COMMIT (0x08u / 4)
+#define DISP_PWM_CON_1  (0x14u / 4)
+
+void
+IOMobileFramebuffer::initBacklight(void)
+{
+	fPwm = (volatile uint32_t *) ml_io_map(DISP_PWM0_PA, PAGE_SIZE);
+	if (fPwm == NULL) {
+		return;
+	}
+	uint32_t con1 = fPwm[DISP_PWM_CON_1];
+	fPwmPeriod = con1 & 0xfffu;
+	fPwmDuty = (con1 >> 16) & 0x1fffu;
+	if (fPwmPeriod == 0) {
+		fPwmPeriod = 0x3ffu;
+	}
+	if (fPwmDuty == 0) {
+		fPwmDuty = fPwmPeriod / 2;
+	}
+	fBacklightOn = (fPwm[DISP_PWM_EN] & 1u) != 0;
+	IOLog("MiniIOMobileFramebuffer: DISP_PWM0 mapped (period=%u, duty=%u, on=%d)\n",
+	    fPwmPeriod, fPwmDuty, fBacklightOn);
+}
+
+void
+IOMobileFramebuffer::setBacklightPower(bool on)
+{
+	if (fPwm == NULL || fBacklightOn == on) {
+		return;
+	}
+	fBacklightOn = on;
+	uint32_t duty = on ? fPwmDuty : 0u;
+	fPwm[DISP_PWM_CON_1] = ((duty & 0x1fffu) << 16) | (fPwmPeriod & 0xfffu);
+	__builtin_arm_dsb(0xf);
+	fPwm[DISP_PWM_COMMIT] = 1u;
+	__builtin_arm_dsb(0xf);
+	fPwm[DISP_PWM_EN] = on ? 1u : 0u;
+	__builtin_arm_dsb(0xf);
+}
+
+void
+IOMobileFramebuffer::setBrightness(uint32_t num, uint32_t den)
+{
+	if (fPwm == NULL || den == 0) {
+		return;
+	}
+	if (num > den) {
+		num = den;
+	}
+	fPwmDuty = (uint32_t)(((uint64_t)num * fPwmPeriod) / den);
+	if (fBacklightOn) {
+		fPwm[DISP_PWM_CON_1] = ((fPwmDuty & 0x1fffu) << 16) | (fPwmPeriod & 0xfffu);
+		__builtin_arm_dsb(0xf);
+		fPwm[DISP_PWM_COMMIT] = 1u;
+		__builtin_arm_dsb(0xf);
+	}
+}
+
+IOReturn
+IOMobileFramebuffer::setProperties(OSObject * properties)
+{
+	OSDictionary * dict = OSDynamicCast(OSDictionary, properties);
+	if (dict != NULL) {
+		OSNumber * n = OSDynamicCast(OSNumber, dict->getObject("IOMFBBrightnessLevel"));
+		if (n != NULL) {
+			uint32_t v = n->unsigned32BitValue();
+			setBrightness(v, v > 1000 ? 65536u : (v > 100 ? 1000u : 100u));
+			return kIOReturnSuccess;
+		}
+		n = OSDynamicCast(OSNumber, dict->getObject("DisplayBrightness"));
+		if (n != NULL) {
+			uint32_t v = n->unsigned32BitValue();
+			setBrightness(v, v > 100 ? 1000u : 100u);
+			return kIOReturnSuccess;
+		}
+	}
+	return IOService::setProperties(properties);
+}
+
 bool
 IOMobileFramebuffer::start(IOService * provider)
 {
@@ -679,6 +767,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fSwapLock = IOLockAlloc();
+	initBacklight();
 	if (kernel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
 		return false;
@@ -1760,9 +1849,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, uint6
 #endif
 	}
 	fSwapsShown++;
-	if (fSwapsShown == 180) {
-		hakios_var_save_trigger();
-	}
 	if (gTouchLat) {
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu\n", swapWord(swap, SWAP_ID), micros(ready), micros(shown),
 		    micros(drawn));
@@ -2131,6 +2217,10 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	case kFBMethodSwapCancel:
 	case kFBMethodSwapCancelAll:
 	case kFBMethodRequestPowerChange:
+		if (args->scalarInputCount >= 1) {
+			fOwner->setBacklightPower(in[0] != 0);
+		}
+		return kIOReturnSuccess;
 	case kFBMethodChangeFrameInfo:
 		return kIOReturnSuccess;
 

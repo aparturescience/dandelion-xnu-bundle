@@ -3305,6 +3305,44 @@ cpu_top_thread(void *unused)
 	return NULL;
 }
 
+static int (*orig_inj_mg32)(CFStringRef key, int fallback);
+static Boolean (*orig_inj_mgbool)(CFStringRef key);
+static CFTypeRef (*orig_inj_mgcopy)(CFStringRef key);
+
+static int inj_mg32(CFStringRef key, int fallback) {
+	if (key != NULL && CFEqual(key, CFSTR("ArtworkDeviceSubType"))) return 2556;
+	return orig_inj_mg32(key, fallback);
+}
+static Boolean inj_mgbool(CFStringRef key) {
+	if (key != NULL && (CFEqual(key, CFSTR("camera-flash")) || CFEqual(key, CFSTR("Flashlight")))) return true;
+	return orig_inj_mgbool(key);
+}
+static CFTypeRef inj_mgcopy(CFStringRef key) {
+	if (key != NULL && CFEqual(key, CFSTR("ArtworkDeviceSubType"))) {
+		int v = 2556;
+		return CFNumberCreate(NULL, kCFNumberSInt32Type, &v);
+	}
+	if (key != NULL && (CFEqual(key, CFSTR("camera-flash")) || CFEqual(key, CFSTR("Flashlight")))) {
+		return CFRetain(kCFBooleanTrue);
+	}
+	return orig_inj_mgcopy(key);
+}
+static void hook_mobilegestalt(void) {
+	typedef void (*ms_hook_fn)(void *symbol, void *replace, void **result);
+	ms_hook_fn hook = (ms_hook_fn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+	void *mg32, *mgcp, *mgbl;
+	if (hook == NULL) {
+		void *ek = dlopen("/var/jb/usr/lib/libellekit.dylib", RTLD_NOW | RTLD_GLOBAL);
+		if (ek != NULL) hook = (ms_hook_fn)dlsym(ek, "MSHookFunction");
+	}
+	mg32 = dlsym(RTLD_DEFAULT, "MGGetSInt32Answer");
+	mgcp = dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+	mgbl = dlsym(RTLD_DEFAULT, "MGGetBoolAnswer");
+	if (hook != NULL && mg32 != NULL) hook(mg32, (void *)inj_mg32, (void **)&orig_inj_mg32);
+	if (hook != NULL && mgcp != NULL) hook(mgcp, (void *)inj_mgcopy, (void **)&orig_inj_mgcopy);
+	if (hook != NULL && mgbl != NULL) hook(mgbl, (void *)inj_mgbool, (void **)&orig_inj_mgbool);
+}
+
 __attribute__((constructor))
 static void
 hakios_init(void)
@@ -3397,7 +3435,11 @@ hakios_init(void)
 		}
 		snprintf(line, sizeof(line), "hakios: bluetoothd[%d] is watched, exit sites %lx %lx", getpid(), (unsigned long)bluetoothd_exit_site1, (unsigned long)bluetoothd_exit_site2);
 		(void)sysctlbyname("kern.hakios.host_keep", NULL, NULL, line, strnlen(line, sizeof(line)));
+	} else if (strcmp(name, "MobileGestaltHelper") == 0) {
+		hook_mobilegestalt();
 	} else if (strcmp(name, "Preferences") == 0) {
+		in_preferences = true;
+		hook_mobilegestalt();
 		in_preferences = true;           /* Settings: its XPC to bluetoothd is said (Bluetooth pane, run 732) */
 	} else if (strcmp(name, "BlueTool") == 0) {
 		bluetool_serves();

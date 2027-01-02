@@ -61,7 +61,7 @@ diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -109,6 +109,39 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -109,6 +109,40 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c optional monotonic
@@ -91,6 +91,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/hakios_guard.c		standard
 +bsd/dev/mtk_camera.c	standard
 +bsd/dev/mtk_battery.c	standard
++bsd/dev/mtk_usb.c	standard
 +bsd/dev/hakios_fbgrab.c	standard
 +bsd/dev/hakios_image.c		standard
 +bsd/dev/hakios_virtio_blk.c	standard

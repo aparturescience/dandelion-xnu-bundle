@@ -813,7 +813,7 @@ mount_writable(void)
 		if (count == 5 && f[0][0] == 'd') {
 			int mode = (int)parse_number(f[1], 8);
 
-			ok = mkdir(f[4], mode) == 0 && chmod(f[4], mode) == 0 &&
+			ok = (mkdir(f[4], mode) == 0 || stat(f[4], &st) == 0) && chmod(f[4], mode) == 0 &&
 			    chown(f[4], (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) == 0;
 			if (!ok) {
 				printf("  %s: %s\n", f[4], strerror(errno));
@@ -1000,6 +1000,82 @@ restore_var(void)
 			int mfd = open("/private/var/.hakios_identity_d22", O_CREAT | O_WRONLY | O_TRUNC, 0644);
 			if (mfd >= 0) {
 				close(mfd);
+			}
+		}
+		if (stat("/private/var/jb/Applications/Sileo.app", &mst) == 0 &&
+		    stat("/private/var/.hakios_jb_csstore3", &mst) != 0) {
+			static char lbuf[4096];
+			static const char lpre[] = "/private/var/containers/Data/System/";
+			static const char ldir[] = "/Library/Caches";
+			int lfd = open("/private/var/containers/Data/System", O_RDONLY | O_DIRECTORY, 0);
+			if (lfd >= 0) {
+				off_t lpos = 0;
+				ssize_t ln;
+				while ((ln = getdirentries(lfd, lbuf, sizeof(lbuf), &lpos)) > 0) {
+					for (ssize_t at = 0; at < ln; at += ((struct dirent *)(lbuf + at))->d_reclen) {
+						const char *nm = ((struct dirent *)(lbuf + at))->d_name;
+						char cdir[512];
+						size_t nlen = strlen(nm);
+						if (nm[0] == '.' || sizeof(lpre) + nlen + sizeof(ldir) > sizeof(cdir)) {
+							continue;
+						}
+						memcpy(cdir, lpre, sizeof(lpre) - 1);
+						memcpy(cdir + sizeof(lpre) - 1, nm, nlen);
+						memcpy(cdir + sizeof(lpre) - 1 + nlen, ldir, sizeof(ldir));
+						int cfd = open(cdir, O_RDONLY | O_DIRECTORY, 0);
+						if (cfd >= 0) {
+							static char cbuf[4096];
+							off_t cpos = 0;
+							ssize_t cn;
+							while ((cn = getdirentries(cfd, cbuf, sizeof(cbuf), &cpos)) > 0) {
+								for (ssize_t cat = 0; cat < cn; cat += ((struct dirent *)(cbuf + cat))->d_reclen) {
+									const char *cnm = ((struct dirent *)(cbuf + cat))->d_name;
+									if (strncmp(cnm, "com.apple.LaunchServices", 24) == 0) {
+										char fp[640];
+										size_t cl = strlen(cdir), fnl = strlen(cnm);
+										if (cl + 1 + fnl + 1 <= sizeof(fp)) {
+											memcpy(fp, cdir, cl);
+											fp[cl] = '/';
+											memcpy(fp + cl + 1, cnm, fnl + 1);
+											if (unlink(fp) == 0) {
+												printf("init: cleared csstore for Sileo: %s\n", fp);
+											}
+										}
+									}
+								}
+							}
+							close(cfd);
+						}
+					}
+				}
+				close(lfd);
+			}
+			int dfd = open("/private/var/db/lsd", O_RDONLY | O_DIRECTORY, 0);
+			if (dfd >= 0) {
+				off_t dpos = 0;
+				ssize_t dn;
+				while ((dn = getdirentries(dfd, lbuf, sizeof(lbuf), &dpos)) > 0) {
+					for (ssize_t at = 0; at < dn; at += ((struct dirent *)(lbuf + at))->d_reclen) {
+						const char *nm = ((struct dirent *)(lbuf + at))->d_name;
+						char fp[512];
+						size_t nl = strlen(nm);
+						if (nm[0] == '.' || 20 + nl + 1 > sizeof(fp)) {
+							continue;
+						}
+						memcpy(fp, "/private/var/db/lsd/", 20);
+						memcpy(fp + 20, nm, nl + 1);
+						if (unlink(fp) == 0) {
+							printf("init: cleared db/lsd for Sileo: %s\n", fp);
+						}
+					}
+				}
+				close(dfd);
+			}
+			unlink("/private/var/mobile/Library/SpringBoard/IconState.plist");
+			unlink("/private/var/mobile/Library/SpringBoard/DesiredIconState.plist");
+			int jfd = open("/private/var/.hakios_jb_csstore3", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+			if (jfd >= 0) {
+				close(jfd);
 			}
 		}
 	}
@@ -1329,6 +1405,35 @@ test_devices(void)
 }
 
 static void
+configure_usb_net(void)
+{
+	struct sa_in4 { uint8_t len, family; uint16_t port; uint32_t addr; char zero[8]; };
+	struct {
+		char name[16];
+		struct sa_in4 addr, broadaddr, mask;
+	} ifra;
+	int s;
+
+	memset(&ifra, 0, sizeof(ifra));
+	strcpy(ifra.name, "en1");
+	ifra.addr.len = 16;
+	ifra.addr.family = 2; /* AF_INET */
+	ifra.addr.addr = (2u << 24) | (7u << 16) | (168u << 8) | 192u; /* 192.168.7.2 */
+	ifra.mask.len = 16;
+	ifra.mask.family = 2;
+	ifra.mask.addr = 0x00ffffffu; /* 255.255.255.0 */
+	s = socket(2, 2, 0); /* AF_INET, SOCK_DGRAM */
+	if (s >= 0) {
+		if (mini_syscall(SYS_ioctl, s, (long)0x8040691aUL, (long)&ifra, 0, 0, 0) == 0) {
+			printf("  usb-net: en1 set to 192.168.7.2/24\n");
+		} else {
+			printf("  usb-net: en1 SIOCAIFADDR failed: %s\n", strerror(errno));
+		}
+		close(s);
+	}
+}
+
+static void
 test_time(void)
 {
 	struct timeval before = { 0 }, after = { 0 };
@@ -1341,6 +1446,12 @@ test_time(void)
 	elapsed = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_usec - before.tv_usec) / 1000;
 	printf("  slept 200 ms, the clock advanced %ld ms\n", elapsed);
 	check(elapsed >= 190 && elapsed < 1000, "sleep and wall clock agree");
+	if (after.tv_sec < 1767225600L) {
+		struct timeval tv = { .tv_sec = 1798761600L, .tv_usec = 0 };
+		if (settimeofday(&tv, NULL) == 0) {
+			printf("  clock set to 2027-01-01 UTC (for TLS)\n");
+		}
+	}
 }
 
 /*
@@ -1449,6 +1560,7 @@ main(int argc, char **argv, char **envp)
 	test_dynamic();
 	test_devices();
 	test_time();
+	configure_usb_net();
 
 	printf("\n=== %d checks, %d failed ===\n", checks, failures);
 	/* daemons that do not run as root get the console as their standard error too */

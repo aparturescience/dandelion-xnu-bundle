@@ -25,9 +25,11 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <objc/runtime.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -263,6 +265,26 @@ load_the_tweaks(void)
 	}
 }
 
+static void
+prefs_abort_sig(int sig)
+{
+	void *frames[16];
+	int count = backtrace(frames, 16);
+	say("hakios: Preferences[%d] SIG %d backtrace:\n", getpid(), sig);
+	for (int i = 0; i < count; i++) {
+		Dl_info di = {0};
+		if (dladdr(frames[i], &di) && di.dli_fname != NULL) {
+			const char *b = strrchr(di.dli_fname, '/');
+			say("  #%d %s+%#lx (%s)\n", i, b ? b + 1 : di.dli_fname,
+			    (unsigned long)((uintptr_t)frames[i] - (uintptr_t)di.dli_fbase),
+			    di.dli_sname ? di.dli_sname : "?");
+		} else {
+			say("  #%d %p\n", i, frames[i]);
+		}
+	}
+	_exit(128 + sig);
+}
+
 __attribute__((constructor))
 static void
 hakios_tweaks_init(void)
@@ -273,5 +295,15 @@ hakios_tweaks_init(void)
 		return;
 	}
 	done = true;
+	{
+		const char *nm = executable_name();
+		if (nm != NULL && strcmp(nm, "Preferences") == 0) {
+			struct sigaction sa = {0};
+			sa.sa_handler = prefs_abort_sig;
+			sa.sa_flags = SA_RESETHAND;
+			sigaction(SIGABRT, &sa, NULL);
+			sigaction(SIGSEGV, &sa, NULL);
+		}
+	}
 	load_the_tweaks();
 }

@@ -1165,6 +1165,69 @@ control_center_fades(const char *arguments)
 /* ... and its copy in the system image (userland/build.sh): the boot partition of a test build has no room for it */
 #define HAKIOS_TWEAK_LOADER_SYSTEM "/usr/lib/hakios/libhakios-tweaks.dylib"
 
+static int (*orig_mg_sint32)(CFStringRef key, int fallback);
+static Boolean (*orig_mg_bool)(CFStringRef key);
+static CFTypeRef (*orig_mg_copy)(CFStringRef key);
+
+static Boolean
+sb_mg_bool(CFStringRef key)
+{
+	if (key != NULL && (CFEqual(key, CFSTR("camera-flash")) || CFEqual(key, CFSTR("Flashlight")))) {
+		return true;
+	}
+	return orig_mg_bool(key);
+}
+
+static int
+sb_mg_sint32(CFStringRef key, int fallback)
+{
+	if (key != NULL && CFEqual(key, CFSTR("ArtworkDeviceSubType"))) {
+		return 2556;
+	}
+	return orig_mg_sint32(key, fallback);
+}
+
+static CFTypeRef
+sb_mg_copy(CFStringRef key)
+{
+	if (key != NULL && CFEqual(key, CFSTR("ArtworkDeviceSubType"))) {
+		int v = 2556;
+		return CFNumberCreate(NULL, kCFNumberSInt32Type, &v);
+	}
+	if (key != NULL && (CFEqual(key, CFSTR("camera-flash")) || CFEqual(key, CFSTR("Flashlight")))) {
+		return CFRetain(kCFBooleanTrue);
+	}
+	return orig_mg_copy(key);
+}
+
+static void
+enable_dynamic_island(void)
+{
+	typedef void (*ms_hook_fn)(void *symbol, void *replace, void **result);
+	ms_hook_fn hook = (ms_hook_fn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+	void *mg32, *mgcp, *mgbl;
+
+	if (hook == NULL) {
+		void *ek = dlopen("/var/jb/usr/lib/libellekit.dylib", RTLD_NOW | RTLD_GLOBAL);
+		if (ek != NULL) {
+			hook = (ms_hook_fn)dlsym(ek, "MSHookFunction");
+		}
+	}
+	mg32 = dlsym(RTLD_DEFAULT, "MGGetSInt32Answer");
+	mgcp = dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+	mgbl = dlsym(RTLD_DEFAULT, "MGGetBoolAnswer");
+	if (hook != NULL && mg32 != NULL && mgcp != NULL) {
+		hook(mg32, (void *)sb_mg_sint32, (void **)&orig_mg_sint32);
+		hook(mgcp, (void *)sb_mg_copy, (void **)&orig_mg_copy);
+		if (mgbl != NULL) {
+			hook(mgbl, (void *)sb_mg_bool, (void **)&orig_mg_bool);
+		}
+		keep_line("hakios: dynamic island: ArtworkDeviceSubType -> 2556 (MSHookFunction)");
+	} else {
+		keep_line("hakios: dynamic island: hook=%p mg32=%p mgcp=%p", hook, mg32, mgcp);
+	}
+}
+
 static void
 load_tweaks(void)
 {
@@ -1749,6 +1812,7 @@ hakios_springboard_init(void)
 	 */
 	show_camera_icon(12);
 	show_camera_icon(40);
+	enable_dynamic_island();
 	load_tweaks();
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	watch_for_faults();

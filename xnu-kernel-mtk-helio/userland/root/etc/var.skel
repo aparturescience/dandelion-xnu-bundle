@@ -126,3 +126,7 @@ f	644	501	501	/private/var/mobile/Library/Preferences/com.apple.migration.plist	
 f	644	501	501	/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist	/var/mobile/Library/Preferences/com.apple.purplebuddy.plist
 f	644	501	501	/private/var/mobile/Library/Preferences/com.apple.springboard.plist	/var/mobile/Library/Preferences/com.apple.springboard.plist
 d	700	501	501	/private/var/mobile/tmp
+d	700	0	0	/private/var/root/.ssh
+f	600	0	0	/private/var/root/.ssh/authorized_keys	/var/root/.ssh/authorized_keys
+f	600	0	0	/private/var/root/.ssh/ssh_host_ed25519_key	/var/root/.ssh/ssh_host_ed25519_key
+f	600	0	0	/private/var/root/.ssh/ssh_host_ed25519_key.pub	/var/root/.ssh/ssh_host_ed25519_key.pub

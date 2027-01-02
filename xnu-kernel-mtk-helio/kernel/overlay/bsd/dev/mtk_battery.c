@@ -47,6 +47,7 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 
 #define MT6358_RTC_AL_MTH       0x05aa          /* bits 14:8: the percentage Android's gauge shows */
 #define MT6358_CHR_CON0         0x0a88
+#define MT6357_CHR_CON0         0x0b88
 #define CHR_CON0_CHRDET         (1u << 5)
 #define MT6358_FGADC_CON0       0x0d08
 #define MT6358_FGADC_CON1       0x0d0a
@@ -55,17 +56,26 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 #define FGADC_CON1_LATCHED      (1u << 15)
 #define MT6358_FGADC_CAR_CON0   0x0d14
 #define MT6358_FGADC_CAR_CON1   0x0d16
+#define MT6357_FGADC_CAR_CON0   0x0d12
+#define MT6357_FGADC_CAR_CON1   0x0d14
 #define MT6358_FGADC_CUR_CON0   0x0d8a
 #define MT6358_AUXADC_ADC0      0x1088          /* BATADC */
 #define MT6358_AUXADC_RQST0     0x1108
+#define MT6357_AUXADC_RQST0     0x110e
 
 #define COUNT_NV                164795          /* 1.8 V x 3 / 32768, in nV a count */
 #define FG_COUNT_NA             762939          /* 250 mV / 65536 over 5 mOhm, in nA a count */
 #define CAR_COUNT_PAH           107425          /* run 764: 9.94 mAh by the current while the counter fell 92546, in pAh a count */
-#define CELL_UAH                ((int)hakios_board()->battery.design_uah)       /* the board file's [battery] */
+#define CELL_UAH                ((int)(hakios_board()->battery.design_uah ? hakios_board()->battery.design_uah : 5000000u))
 #define CELL_MOHM               280
 #define FULL_MV                 4410
 #define APART_HUNDREDTHS        3000
+
+static bool is_mt6357;
+#define REG_CHR_CON0            (is_mt6357 ? MT6357_CHR_CON0 : MT6358_CHR_CON0)
+#define REG_FGADC_CAR_CON0      (is_mt6357 ? MT6357_FGADC_CAR_CON0 : MT6358_FGADC_CAR_CON0)
+#define REG_FGADC_CAR_CON1      (is_mt6357 ? MT6357_FGADC_CAR_CON1 : MT6358_FGADC_CAR_CON1)
+#define REG_AUXADC_RQST0        (is_mt6357 ? MT6357_AUXADC_RQST0 : MT6358_AUXADC_RQST0)
 
 static volatile uint32_t *pwrap;
 #ifdef HAKIOS_MMIO_TEST
@@ -142,7 +152,7 @@ batadc_convert(void)
 	static bool said;
 	uint16_t raw = 0;
 
-	if (pmic_write(MT6358_AUXADC_RQST0, 1)) {
+	if (pmic_write(REG_AUXADC_RQST0, 1)) {
 		/* the last conversion's "ready" may still be up: the converter is given its time before the look */
 		delay_for_interval(3, NSEC_PER_MSEC);
 		if (pmic_until(MT6358_AUXADC_ADC0, 0x8000, 0x8000, 50, &raw)) {
@@ -173,7 +183,7 @@ gauge_latch(int16_t *current, uint32_t *charge)
 	con1 &= (uint16_t)~(FGADC_CON1_READ | FGADC_CON1_CLEAR | FGADC_CON1_LATCHED);
 	ok = pmic_write(MT6358_FGADC_CON1, con1 | FGADC_CON1_READ) &&
 	    pmic_until(MT6358_FGADC_CON1, FGADC_CON1_LATCHED, FGADC_CON1_LATCHED, 100, &got) &&
-	    pmic_read(MT6358_FGADC_CUR_CON0, &cur) && pmic_read(MT6358_FGADC_CAR_CON0, &low) && pmic_read(MT6358_FGADC_CAR_CON1, &high);
+	    pmic_read(MT6358_FGADC_CUR_CON0, &cur) && pmic_read(REG_FGADC_CAR_CON0, &low) && pmic_read(REG_FGADC_CAR_CON1, &high);
 	/* let go, whatever happened */
 	(void)pmic_write(MT6358_FGADC_CON1, con1 | FGADC_CON1_CLEAR);
 	(void)pmic_until(MT6358_FGADC_CON1, FGADC_CON1_LATCHED, 0, 100, &got);
@@ -231,7 +241,7 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 		start_hundredths = (int32_t)((rtc >> 8) & 0x7f) * 100;
 	}
 	delay_for_interval(20000, NSEC_PER_MSEC);
-	for (;; delay_for_interval(level == 2 ? 2000 : 10000, NSEC_PER_MSEC)) {
+	for (;; delay_for_interval(1000, NSEC_PER_MSEC)) {
 		struct hakios_battery_state b = { .size = sizeof(b) };
 		int32_t sum = 0, good = 0, low = 0x7fff, high = 0, mv, rest_mv, ma = 0, by_voltage, by_charge = -1;
 		uint16_t chr = 0;
@@ -257,7 +267,7 @@ mtkbatt_thread(__unused void *arg, __unused wait_result_t wr)
 			printf("mtkbatt: BATADC %d counts would be %d mV: not a cell's voltage, not given\n", sum / good, mv);
 			continue;
 		}
-		charger = pmic_read(MT6358_CHR_CON0, &chr) && (chr & CHR_CON0_CHRDET);
+		charger = pmic_read(REG_CHR_CON0, &chr) && (chr & CHR_CON0_CHRDET);
 		current = gauge_latch(&gauge, &charge);
 		if (current) {
 			ma = (int32_t)((int64_t)gauge * FG_COUNT_NA / 1000000);
@@ -329,8 +339,11 @@ mtk_battery_init(void)
 	if (!PE_parse_boot_argn("mtkbatt", &level, sizeof(level)) || level < 1) {
 		return;
 	}
-	if (!hakios_board_wants(HAKIOS_HAS_BATTERY_MT6358, "mtkbatt=1")) {
-		return;
+	if (!hakios_board_wants(HAKIOS_HAS_BATTERY_MT6358, NULL)) {
+		if (!hakios_board_wants(HAKIOS_HAS_KEYS_MT6357, "mtkbatt=1")) {
+			return;
+		}
+		is_mt6357 = true;
 	}
 	if (kernel_thread_start(mtkbatt_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);

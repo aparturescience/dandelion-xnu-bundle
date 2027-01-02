@@ -1376,9 +1376,14 @@ wf_rx_beacon(const uint8_t *frame, uint32_t length, int rssi, unsigned channel)
 		bss = &wf_heard[wf_heard_count++];
 		bzero(bss, sizeof(*bss));
 		memcpy(bss->bssid, frame + 16, 6);
-	} else if ((frame[0] & 0xfc) == 0x80 && bss->ssid_length != 0) {
-		bss->rssi = (int16_t)(rssi > bss->rssi ? rssi : bss->rssi);
-		return;                         /* (a probe response says more than a beacon: it stays) */
+	} else if ((frame[0] & 0xfc) == 0x80 || (frame[0] & 0xfc) == 0x50) {
+		if (wf_net.joined && (frame[0] & 0xfc) == 0x80 && memcmp(frame + 16, wf_net.bssid, 6) == 0 && rssi > -110 && rssi < 0) {
+			wf_net.bss.rssi = (int16_t)((wf_net.bss.rssi * 3 + rssi) / 4);
+		}
+		if ((frame[0] & 0xfc) == 0x80 && bss->ssid_length != 0) {
+			bss->rssi = (int16_t)(rssi > bss->rssi ? rssi : bss->rssi);
+			return;                         /* (a probe response says more than a beacon: it stays) */
+		}
 	}
 	bss->rssi = (int16_t)rssi;
 	bss->beacon_interval = (uint16_t)(frame[32] | frame[33] << 8);
@@ -1441,6 +1446,12 @@ wf_rx_frame(const uint8_t *f, uint32_t got)
 	 * run 451, every ARP request of the router's dropped -- and then the router stopped reaching us) */
 	if (f[6] & 0x80) {                      /* RX_STATUS_HEADER_TRAN */
 		if ((f[8] == WF_WTBL_AP || (f[8] == WF_WTBL_BMC && (frame[0] & 1))) && !((f[10] | f[11] << 8) & 0x3e)) {
+			if (f[8] == WF_WTBL_AP && rx_vector != 0 && wf_net.joined) {
+				int drssi = (int)(f[rx_vector + 12] / 2) - 110;
+				if (drssi > -110 && drssi < 0) {
+					wf_net.bss.rssi = (int16_t)((wf_net.bss.rssi * 3 + drssi) / 4);
+				}
+			}
 			wf_rx_ethernet(frame, length, (f[9] >> 4) != 0);
 		} else {
 			wf_rx_dropped++;

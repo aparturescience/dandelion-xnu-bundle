@@ -162,7 +162,7 @@ if id_hdr:
         if k == "artwork-display-gamut":
             v = cstr("sRGB")
         elif k == "artwork-device-subtype":
-            v = struct.pack("<I", 2436)
+            v = struct.pack("<I", 2556)
         set_prop(product, k, v)
     haptics = get_or_add_child(product, "haptics")
     for k, v in parse_identity_table(id_hdr, "identity_haptics"):
@@ -176,6 +176,7 @@ else:
     set_prop(product, "artwork-device-subtype", struct.pack("<I", 2436))
     set_prop(product, "thin-bezel", struct.pack("<I", 1))
     set_prop(product, "oled-display", struct.pack("<I", 1))
+set_prop(product, "camera-flash", struct.pack("<I", 1))
 
 # 4. /buttons: HomeButtonType = 2 (kIOHIDHomeButtonTypeNone -> on-screen white Home Indicator bar)
 buttons = get_or_add_child(root, "buttons")
